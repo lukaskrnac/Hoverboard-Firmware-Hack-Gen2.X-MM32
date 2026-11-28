@@ -569,7 +569,11 @@ __attribute__((noinline)) void gatesOutput(uint8_t on){
 
 __attribute__((noinline)) uint8_t DriveModeSupported(uint8_t mode){    //(one copy: LTO inlined it into four callers)
 	if(COMMUTATION(mode)==COMMUT_FOC){
+#ifdef NO_FOC
+		return 0;
+#else
 		return mode<=FOC_POSITION&&FocAvailable();
+#endif
 	}
 	return mode<=SINE_POSITION;
 }
