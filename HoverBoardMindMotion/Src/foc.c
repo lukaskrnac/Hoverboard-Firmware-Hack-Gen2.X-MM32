@@ -36,6 +36,28 @@
 #include "FOC_Math.h"
 #include "calculation.h"
 
+#ifdef NO_FOC
+static __attribute__((noinline)) int32_t cfgMax(uint16_t v, int32_t def, int32_t max){ int32_t x = cfgOrDefault(v, def); return x>max ? max : x; }
+#define IMAX_CFG() (cfgMax(FOC_IMAX, 100, 1000)*100)
+volatile int32_t focIdRef;
+
+int32_t CurrentHardMax(void){
+	int32_t t = cfgMax(CUR_TRIP, 0, 2000)*100;
+	if(!t){ t = IMAX_CFG()*2; if(t<15000) t = 15000; }
+	return t;
+}
+int32_t CurrentPullback(void){
+	int32_t h = CurrentHardMax(), p = cfgOrDefault(CUR_PULLBACK, 0)*100;
+	if(!p) p = h*3/4;
+	if(p>h*9/10) p = h*9/10;
+	return p;
+}
+int32_t CurrentImax(void){
+	int32_t i = IMAX_CFG(), c = CurrentPullback()*9/10;
+	return (i<c ? i : c)*derate>>10;
+}
+#else
+
 //modulation limits from the low side time the op-amps need either side of the sample (2.5 us): FOC 94 % at
 //8192 (+-3.4 us; 4.39 kHz), sine's valid phase currents to 95.3 % (+-2.73 us). The low side half time is
 //(1 - m) T / 4: at 4096 (8.8 kHz) 88 / 90.4 %, at 2048 (17.6 kHz) 76 / 81 % (FocInit())
@@ -671,3 +693,4 @@ int32_t FocSpeedCtrl(int32_t sp, int32_t meas, uint8_t filt){
 	if(u>imax) u = imax; else if(u<-imax) u = -imax;
 	return u>>8;
 }
+#endif

@@ -45,13 +45,13 @@ void Tone(uint16_t pin, uint32_t ms, uint32_t hz){    //square wave on a pin (pa
 #define TURNS 4
 static const uint8_t hallToPos[8] = HALL_TO_POS_INIT;
 
-//pins: candidate pins A, B, C; returns the number of directions at 90 deg lead, -1 if any is off 60..120
-static int8_t leadScore(const uint16_t* bit, const uint16_t* sure, const uint8_t* pins, uint8_t invert){
+//pins: candidate pins A, B, C; mask: XOR applied to state (0 normal, 1 HALLA inv, 6 HALLB+C inv)
+//returns the number of directions at 90 deg lead, -1 if any is off 60..120
+static int8_t leadScore(const uint16_t* bit, const uint16_t* sure, const uint8_t* pins, uint8_t mask){
 	int8_t score = 0;
 	for(uint8_t k=0;k<12;k++){
 		if(!((sure[pins[0]]&sure[pins[1]]&sure[pins[2]])>>k&1)) continue;    //on an edge
-		uint8_t h = (uint8_t)((bit[pins[0]]>>k&1)|(bit[pins[1]]>>k&1)<<1|(bit[pins[2]]>>k&1)<<2);
-		if(invert) h = (uint8_t)(7-h);
+		uint8_t h = (uint8_t)(((bit[pins[0]]>>k&1)|(bit[pins[1]]>>k&1)<<1|(bit[pins[2]]>>k&1)<<2)^mask);
 		uint8_t st = hallToPos[h];
 		if(!st) return -1;
 		uint8_t lead = (uint8_t)((2*(st-1)+12-k)%12);    //step st's field is direction 2*(st-1)
@@ -129,18 +129,18 @@ void DetectHall(int32_t mv){
 		if(edges==2&&ones>=4&&ones<=8&&nc<6) cand[nc++] = (uint8_t)p;
 	}
 	//the assignment of 3 candidates to A, B, C with every direction at 60..120 deg lead, best at 90
-	int8_t best = -1, bestInv = -1;
-	uint8_t pick[3] = { 0, 0, 0 }, pickInv[3] = { 0, 0, 0 };
-	for(uint8_t i=0;i<nc;i++) for(uint8_t j=0;j<nc;j++) for(uint8_t m=0;m<nc;m++){
-		if(i==j||j==m||i==m) continue;
-		uint8_t pins[3] = { cand[i], cand[j], cand[m] };
-		int8_t sc = leadScore(bit, sure, pins, 0);
-		if(sc>best){ best = sc; pick[0] = pins[0]; pick[1] = pins[1]; pick[2] = pins[2]; }
-		sc = leadScore(bit, sure, pins, 1);    //the same with the signals inverted (hallinvert)
-		if(sc>bestInv){ bestInv = sc; pickInv[0] = pins[0]; pickInv[1] = pins[1]; pickInv[2] = pins[2]; }
+	//modes: 0 = normal 120 deg, 1 = 60 deg (invert HALLA), 2 = 60 deg (invert HALLB+C)
+	static const uint8_t masks[3] = { 0, 1, 6 };
+	int8_t best = -1;
+	uint8_t pick[3] = { 0, 0, 0 }, md = 0;
+	for(uint8_t m0=0;m0<3&&best<0;m0++){
+		for(uint8_t i=0;i<nc;i++) for(uint8_t j=0;j<nc;j++) for(uint8_t m=0;m<nc;m++){
+			if(i==j||j==m||i==m) continue;
+			uint8_t pins[3] = { cand[i], cand[j], cand[m] };
+			int8_t sc = leadScore(bit, sure, pins, masks[m0]);
+			if(sc>best){ best = sc; md = m0; pick[0] = pins[0]; pick[1] = pins[1]; pick[2] = pins[2]; }
+		}
 	}
-	uint8_t inv = best<0&&bestInv>=0;
-	if(inv){ best = bestInv; pick[0] = pickInv[0]; pick[1] = pickInv[1]; pick[2] = pickInv[2]; }
 	if(stop||turns<TURNS||best<0){
 		HALLAPIN = old[0]; HALLBPIN = old[1]; HALLCPIN = old[2];
 		if(stop) err("stopped");
@@ -152,8 +152,14 @@ void DetectHall(int32_t mv){
 	kvp("halla", HALLAPIN);
 	kvp("hallb", HALLBPIN);
 	kvp("hallc", HALLCPIN);
-	HALL_INVERT = inv ? 2 : 1;
-	kv("hallinvert"); outi(HALL_INVERT); if(!agent) out(inv ? " (signals inverted)" : " (not inverted)"); nl();
+	HALL_INVERT = (uint16_t)(md+1);
+	kv("hallinvert"); outi(HALL_INVERT);
+	if(!agent){
+		if(md==1) out(" (60 deg A)");
+		else if(md==2) out(" (60 deg BC)");
+		else out(" (not inverted)");
+	}
+	nl();
 	kvdi("lead90", best);    //directions at the ideal 90 deg lead (of up to 6 off the hall edges)
 	uint8_t e[3];
 	int8_t t = HallTimEntries(e);    //the main firmware measures the speed with this timer's capture

@@ -68,7 +68,9 @@ static int32_t LowSpeedMeas(void){
 	if(a>=120) return realspeed;
 	return (f*(120-a)+realspeed*(a-60))/60;
 }
+#ifndef NO_FOC
 static int32_t FocSpeedMeas(void){ return LowSpeedMeas(); }
+#endif
 
 //position gain, 0.1 rpm per hall step: POS_KP, default FOC 133 (ODrive's pos_gain 20 (turns/s)/turn),
 //sine 60 (20 stalled a step short: 2 rpm does not move it; half a turn 1.6-1.9 s, now 0.47), block 20
@@ -104,9 +106,12 @@ uint8_t hallpos(uint8_t forward){
 	HallB = digitalRead(HALLBPIN);
 	HallC = digitalRead(HALLCPIN);
 
-	//inverted halls (HALL_INVERT, PinFinder's detect hall): 7 - state, like the other direction
+	//60 deg hall invert (HALL_INVERT, PinFinder's detect hall): 2 = HALLA only, 3 = HALLB+C
 	HallValue = (uint8_t)(HallC*4 + HallB*2 + HallA);
-	if((forward == 1) == cfgFlag(HALL_INVERT, 0)) HallValue = (uint8_t)(7-HallValue);
+	uint16_t hi = HALL_INVERT;
+	if(hi == 2) HallValue ^= 1;
+	else if(hi == 3) HallValue ^= 6;
+	if(forward != 1) HallValue ^= 7;
 
 	//return hall_to_pos[HallValue];
 	return HallValue;
@@ -215,7 +220,9 @@ void speedupdate(void){
 		//gates off at once: above base speed with field weakening the back emf then charged the bus
 		//through the body diodes). Estop / IDLE still switch the gates off at once.
 		int32_t posErr = 0, posSpeed = 0;
+#ifndef NO_FOC
 		uint8_t posRest = 0;    //FOC position without the hold: at the target, standing
+#endif
 		int32_t vlim = cfgDef(POS_RPM, 300);    //vel_limit, rpm
 		int32_t dtms = (int32_t)(millis-inT);
 		inT = millis;
@@ -254,8 +261,10 @@ void speedupdate(void){
 			int32_t lim = vlim*cfgDef(VEL_LIMIT_TOL, 120)/100;
 			if(realspeed>lim||realspeed<-lim) axisDisarm |= ERR_VELOCITY_LIMIT_VIOLATION;
 		}
+#ifndef NO_FOC
 		uint8_t focPos = ctl==CTRL_POSITION&&COMMUTATION(DRIVEMODE)==COMMUT_FOC&&!held;
 		if(!focPos) FocHoldStop();
+#endif
 		if(held||ctl!=CTRL_POSITION) posSp = realspeed;
 		if(held||ctl!=CTRL_POSITION) posI = 0;
 		if(ctl==CTRL_POSITION){
@@ -280,6 +289,7 @@ void speedupdate(void){
 			int32_t ac = cfgDef(POS_ACCEL, 2000);    //0.01 turns/s^2
 			int32_t pl = (int32_t)MCM_Sqrt(ae/16*(ac*9/80))*2/3, sl = ac*3*dtms/5000+1;
 			int32_t p = errF/POS_FINE*PosGain()/10+(errF%POS_FINE)*PosGain()/10/POS_FINE;
+#ifndef NO_FOC
 			if(focPos){
 				//FOC: no dead band; within 1.5 steps and below 25 rpm the hold (foc.c) takes the rotor to the
 				//target's electrical angle. (It was P with a +-1 step dead band at 2 rpm per step: a 1 step
@@ -306,7 +316,9 @@ void speedupdate(void){
 				//for up to 0.8 s after a long move. It restarts from 0 when the error leaves the half step.
 				posRest = !holdOn&&ae<=POS_FINE/2&&af<=5;
 				if(focHold) posSp = fastspeed;
-			}else{
+			}else
+#endif
+			{
 				//sine / block: the same, with a half step dead band (they hold there: zero vector / short brake)
 				uint8_t in = ae<=POS_FINE/2;
 				p += PosID(errF, ff, realspeed, dtms, vlim, !in);
@@ -323,6 +335,7 @@ void speedupdate(void){
 			pwm=0;
 			SpeedCtrlReset();
 			FocReset();
+#ifndef NO_FOC
 		}else if(COMMUTATION(DRIVEMODE)==COMMUT_FOC){
 			//after a coast (overvoltage: gates off): the speed loop starts again from the wheel's speed. It
 			//kept integrating against a wheel it did not drive, and the first period back braked hard
@@ -359,6 +372,7 @@ void speedupdate(void){
 				}
 			}
 			pwm = speed;
+#endif
 		}else{
 			uint8_t blk = COMMUTATION(DRIVEMODE)==COMMUT_BLOCK;
 			//while RegenShort() holds the outputs the speed loop does not wind up: after it, it starts again from

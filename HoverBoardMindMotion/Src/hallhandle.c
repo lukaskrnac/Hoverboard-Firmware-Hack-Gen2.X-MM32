@@ -125,16 +125,16 @@ void HALLModuleCalc(HALLType *u){
 		//is that case: the interval is the count, the edge is now.
 		uint32_t per = (CTRL_ARR+18)/36;    //control period, us
 		uint32_t cnt = tim->CNT;
-		if(cnt>per*3/2){
+		if(cnt>per){
 			u->HallTime[i] = cnt;
 			since = 0;
 		}else{
 			u->HallTime[i] = tim->CCR1;    //us since the previous edge
 			since = cnt+HALL_FILTER_US;    //us since this edge
 		}
-		//an interval below 100 us cannot be real (1000 rpm: 670 us): a spike made two captures (the timer
-		//input filter should stop them); the previous interval stands in
-		if(u->HallTime[i]<100) u->HallTime[i] = u->HallTime[(i+5)%6];
+		//an interval below 40 us cannot be real (10000 rpm on 14-pole 6374: 143 us): a spike made two captures;
+		//the previous interval stands in
+		if(u->HallTime[i]<40) u->HallTime[i] = u->HallTime[(i+5)%6];
 		if(tim->SR&TIM_SR_UI){         //16 bit timer overflowed: more than 65 ms, the capture wrapped;
 			tim->SR = ~TIM_SR_UI;      //ms timing instead (it was a fixed 250 ms: below ~10 rpm the speed
 			uint32_t ms = millis-edgeMs;    //read 0 or far too low)
@@ -155,7 +155,8 @@ void HALLModuleCalc(HALLType *u){
 			u->HallTimeSum += u->HallTime[j];
 		}
 
-		u->SpeedTemp = SPEEDX/u->HallTimeSum;
+		uint32_t spd = SPEEDX/u->HallTimeSum;
+		u->SpeedTemp = (int16_t)(spd>30000 ? 30000 : spd);
 		if(realdir){
 			realspeed = u->SpeedTemp;
 		}else{

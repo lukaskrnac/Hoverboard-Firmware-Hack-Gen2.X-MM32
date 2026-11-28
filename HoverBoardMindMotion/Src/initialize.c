@@ -259,7 +259,11 @@ __attribute__((noinline)) void adc_Init(void){
 	//the battery, bus shunt and (both) phase current pins that have an adc channel: analog, in the scan
 	//adcRest: the channels before the last phase pin that are not phase pins (adcs[] in channel order), left
 	//out of the control sample in sine / FOC (interrupt.c)
+#ifdef NO_FOC
+	uint8_t phases = 0;
+#else
 	uint8_t phases = IPHASEAPIN<PINCOUNT&&IPHASEBPIN<PINCOUNT;
+#endif
 	uint32_t seen = 0;
 	for(uint8_t i=0;i<ADCCOUNT;i++){
 		uint16_t io = adcs[i].io;

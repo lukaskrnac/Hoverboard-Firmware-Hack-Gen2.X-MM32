@@ -203,9 +203,10 @@ uint8_t PinFree(uint16_t pin){
 	return pin<PINCOUNT&&CfgPinWord(pin, 0xFF)<0;
 }
 
-uint8_t HallState(void){    //as the main firmware reads it (hallpos(1)): inverted with hallinvert
+uint8_t HallState(void){    //as the main firmware reads it (hallpos(1)): 2 = HALLA inv (60 deg), 3 = HALLB+C inv
 	uint8_t h = (uint8_t)(digitalRead(HALLCPIN)*4+digitalRead(HALLBPIN)*2+digitalRead(HALLAPIN));
-	return cfgBool(HALL_INVERT, 0) ? (uint8_t)(7-h) : h;
+	uint16_t hi = HALL_INVERT;
+	return (uint8_t)(h^(hi==2 ? 1 : (hi==3 ? 6 : 0)));
 }
 
 const char* PinName(uint16_t pin){

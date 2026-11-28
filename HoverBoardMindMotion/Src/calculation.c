@@ -83,10 +83,12 @@ void SpeedCtrlReset(void){
 	spdT = millis;
 }
 
-static __attribute__((noinline)) int32_t FeedForward(int32_t rpm, const SpeedPlant* p, int32_t v){    //permille<<8, |rpm| <= 1000 (one copy: LTO inlined it twice)
+static __attribute__((noinline)) int32_t FeedForward(int32_t rpm, const SpeedPlant* p, int32_t v){    //permille<<8, |rpm| <= 10000 (one copy: LTO inlined it twice)
 	if(rpm==0) return 0;    //no dead band push at a 0 rpm set point (braking to standstill)
 	int32_t a = rpm < 0 ? -rpm : rpm;
-	int32_t ff = (p->d0<<8) + a*256000/(p->kv*v/1000);     //1000/(kv/10 * v/100) per rpm
+	int32_t denom = p->kv*v/1000;
+	if(denom < 1) denom = 1;
+	int32_t ff = (p->d0<<8) + (a*128000/denom)*2;     //1000/(kv/10 * v/100) per rpm (32 bit safe to 16777 rpm)
 	return rpm < 0 ? -ff : ff;
 }
 
@@ -94,10 +96,10 @@ int SpeedCtrl(int sp, int meas, const SpeedPlant* p){    //sp, meas in rpm; retu
 	int32_t v = vbat > 1000 ? vbat : 2400;          //0.01 V; until measured assume 24 V
 	int32_t dt = millis - spdT;
 	int32_t e, ff, u, di;
-	if(sp > 1000) sp = 1000; else if(sp < -1000) sp = -1000;    //keeps the fixed point math in 32 bit
+	if(sp > 10000) sp = 10000; else if(sp < -10000) sp = -10000;    //keeps the fixed point math in 32 bit
 	spdT = millis;
 	if(dt > 20) dt = 20;
-	if(meas > 1000) meas = 1000; else if(meas < -1000) meas = -1000;
+	if(meas > 10000) meas = 10000; else if(meas < -10000) meas = -10000;
 	if(!spdRun){    //(re)start bumpless from the speed the wheel has (coasting, drive mode change):
 		spdRef = meas<<8;    //reference and output from the measured speed. Starting the output at 0
 		//braked a turning wheel in sine mode (to 75 from 150 rpm) while it slewed up. Below 20 rpm from 0:
@@ -110,13 +112,16 @@ int SpeedCtrl(int sp, int meas, const SpeedPlant* p){    //sp, meas in rpm; retu
 	spdRef = di ? spdRef+di : sp<<8;    //snap once the step rounds to 0
 	e = (spdRef>>8) - meas;
 	ff = FeedForward(sp, p, v);
-	di = p->ki*e*256/10*dt/1000;
-	u = ff + p->kp*e*256/10 + spdI + di;
+	int32_t kp = p->kp > 500 ? 500 : p->kp;
+	int32_t ki = p->ki > 1000 ? 1000 : p->ki;
+	int32_t up = kp*e*128/5;              //kp*e*256/10; 32 bit safe to |e| = 20000
+	di = ki*e*dt/5*16/125;                //ki*e*256/10*dt/1000; 32 bit safe to |e| = 20000
+	u = ff + up + spdI + di;
 	if((u < p->umax || di < 0) && (u > -p->umax || di > 0)){    //anti windup: no integration into saturation
 		spdI += di;
 		if(spdI > SPD_IMAX) spdI = SPD_IMAX; else if(spdI < -SPD_IMAX) spdI = -SPD_IMAX;
 	}
-	u = ff + p->kp*e*256/10 + spdI;
+	u = ff + up + spdI;
 	if(p->kd){    //D on the measured speed: 0.01 permille per rpm/s
 		int32_t dd = p->kd*SpeedDerivStep(&spdD, meas, dt)/100;
 		if(dd > 1000) dd = 1000; else if(dd < -1000) dd = -1000;
@@ -148,12 +153,14 @@ int TorqueCtrlBlock(int32_t iref, int32_t imeas, int32_t rpm, int32_t vlim){    
 	int32_t dt = millis - trqT;
 	trqT = millis;
 	if(dt > 20) dt = 20;
-	if(rpm > 1000) rpm = 1000; else if(rpm < -1000) rpm = -1000;
-	int32_t ff = (p.d0<<8)+rpm*256000/(p.kv*v/1000);    //permille<<8: FeedForward() of the speed along the command;
+	if(rpm > 10000) rpm = 10000; else if(rpm < -10000) rpm = -10000;
+	int32_t denom = p.kv*v/1000;
+	if(denom < 1) denom = 1;
+	int32_t ff = (p.d0<<8)+(rpm*128000/denom)*2;    //permille<<8: FeedForward() of the speed along the command;
 	if(ff < 0) ff = 0;    //below the dead band (friction: ~5 % at standstill) no torque
 	//vel_limit: the duty at most the feed forward of vel_limit (the bus current of a filtered shunt reads 0
 	//below ~0.7 A: unloaded the loop ran to full duty)
-	int32_t umax = vlim&&vlim<1000 ? (p.d0<<8)+vlim*256000/(p.kv*v/1000) : SPD_UMAX;    //(32 bit: below 1000 rpm, as rpm)
+	int32_t umax = vlim&&vlim<10000 ? (p.d0<<8)+(vlim*128000/denom)*2 : SPD_UMAX;    //(32 bit: below 10000 rpm, as rpm)
 	if(umax > SPD_UMAX) umax = SPD_UMAX;
 	int32_t e = iref - imeas;
 	int32_t di = 800*e/1000*256/1000*dt;    //ki 800 permille per A*s

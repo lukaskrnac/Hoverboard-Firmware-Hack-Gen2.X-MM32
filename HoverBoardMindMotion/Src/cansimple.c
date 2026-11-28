@@ -142,7 +142,7 @@ static uint8_t setAxisState(uint32_t st){
 //(rpm, 0.01 A, permille), taken in its control mode only; returns 1 if taken
 static const uint8_t inCtl[3] = { CTRL_SPEED, CTRL_TORQUE, CTRL_PWM };
 static __attribute__((noinline)) uint8_t inputCmd(uint8_t k, float f){
-	static const uint16_t lim[3] = { 1000, 30000, 1000 };
+	static const uint16_t lim[3] = { 10000, 30000, 1000 };
 	float x = k==0 ? f*60.0f : (k==1 ? f/TorqueConstant()*100.0f : f*1000.0f);
 	if(CONTROL(DRIVEMODE)!=inCtl[k]) return 0;
 	speed = clampF(x, lim[k]);

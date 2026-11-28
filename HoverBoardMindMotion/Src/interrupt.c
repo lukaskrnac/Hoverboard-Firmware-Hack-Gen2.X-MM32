@@ -166,7 +166,11 @@ void ADC1_COMP_IRQHandler(void){
 				//mode at its start (SPIN05 bench, now and then).
 				itotal = blockbrake ? 0 : shuntCurrent(analogRead(ITOTALPIN));
 			}
+#ifdef NO_FOC
+			uint8_t foc = 0, sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
+#else
 			uint8_t foc = COMMUTATION(DRIVEMODE)==COMMUT_FOC, sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
+#endif
 			//sine: the bus current from the active vectors (above; with phase pins FocMeasure() replaces it while
 			//their samples are valid, below the top modulation); FOC: the same samples for the adc watchdog
 			uint8_t busv = (sine||(foc&&AWDG))&&ITOTALPIN<PINCOUNT&&(TIM1->BDTR&TIM_BDTR_MOEN);

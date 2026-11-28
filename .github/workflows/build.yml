@@ -1,13 +1,10 @@
-name: Build and compare upstream
+name: Build SPIN05 6374 8kHz Sine
 on:
   push:
-    branches: [main]
+    branches: [motor-6374-8khz-sine]
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  UPSTREAM_URL: https://gitlab.com/ailife8881/Hoverboard-Firmware-Hack-Gen2.x-MM32.git
-  UPSTREAM_COMMIT: 8b21b8f0c26ed9e218b7004c4efcdede6c7f6d1c
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -15,7 +12,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          path: fork
       - name: Install pinned Arm GNU toolchain
         shell: bash
         run: |
@@ -26,33 +22,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/toolchain"
           tar -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/toolchain" --strip-components=1
           echo "$RUNNER_TEMP/toolchain/bin" >> "$GITHUB_PATH"
-      - name: Build fork and independent upstream checkout
+      - name: Build SPIN05 firmware and PinFinder
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts
           arm-none-eabi-gcc --version | tee artifacts/compiler.txt
           test "$(arm-none-eabi-gcc -dumpversion)" = 14.2.1
-          git clone --no-checkout "$UPSTREAM_URL" upstream
-          git -C upstream checkout --detach "$UPSTREAM_COMMIT"
-          printf 'Fork: %s\nUpstream: %s\n' "$(git -C fork rev-parse HEAD)" "$(git -C upstream rev-parse HEAD)" > artifacts/revisions.txt
-          make -C fork MCU=SPIN05 both 2>&1 | tee artifacts/fork-build.log
-          make -C upstream MCU=SPIN05 both 2>&1 | tee artifacts/upstream-build.log
-          cp -r fork/HoverBoardMindMotion/build/spin05 artifacts/fork
-          cp -r upstream/HoverBoardMindMotion/build/spin05 artifacts/upstream
-      - name: Compare firmware bytes
-        shell: bash
-        run: |
-          set -euo pipefail
+          printf 'Branch: %s\nCommit: %s\n' "${GITHUB_REF_NAME:-local}" "$(git rev-parse HEAD)" > artifacts/revision.txt
+          make -C HoverBoardMindMotion MCU=SPIN05 both 2>&1 | tee artifacts/build.log
+          cp HoverBoardMindMotion/build/spin05/hoverboard.{bin,hex,elf,map} artifacts/
+          cp HoverBoardMindMotion/build/spin05/pinfinder.{bin,hex,elf,map} artifacts/
           for image in hoverboard pinfinder; do
-            cmp "artifacts/fork/$image.bin" "artifacts/upstream/$image.bin"
-            echo "$image.bin: IDENTICAL ($(stat -c%s "artifacts/fork/$image.bin") bytes)" | tee -a artifacts/comparison.txt
+            echo "$image.bin: $(stat -c%s "artifacts/$image.bin") bytes" | tee -a artifacts/sizes.txt
           done
-          sha256sum artifacts/{fork,upstream}/*.bin | tee artifacts/SHA256SUMS.txt
-          cat artifacts/revisions.txt artifacts/comparison.txt artifacts/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+          sha256sum artifacts/*.bin artifacts/*.hex | tee artifacts/SHA256SUMS.txt
+          cat artifacts/revision.txt artifacts/sizes.txt artifacts/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: SPIN05-firmware-and-comparison
+          name: SPIN05-6374-8khz-sine
           path: artifacts/
           retention-days: 90

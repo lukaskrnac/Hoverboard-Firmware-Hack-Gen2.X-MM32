@@ -117,5 +117,6 @@
 	F(113, 0, "tempderate") \
 	F(114, 0, "deadtime") \
 	F(115, 0, "bootarmed") \
+	F(116, 0, "ctrlfast") \
 
-#define CFG_FIELD_COUNT 116
+#define CFG_FIELD_COUNT 117

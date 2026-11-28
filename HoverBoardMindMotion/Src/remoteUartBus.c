@@ -98,8 +98,10 @@ static void AnswerMaster(void);
 //a v1 command in the drive mode's range (as the CANSimple inputs): pwm permille and rpm +-1000; torque
 //(0.01 A) and position (hall steps) as sent. Beyond 1000 permille the voltage ramp ran past full scale.
 static __attribute__((noinline)) int32_t v1Speed(int16_t v){    //(out of line: 24 B less than LTO inlined)
-	if(CONTROL(DRIVEMODE)>=CTRL_TORQUE) return v;
-	return v>1000 ? 1000 : (v<-1000 ? -1000 : v);
+	uint8_t ctl = CONTROL(DRIVEMODE);
+	if(ctl>=CTRL_TORQUE) return v;
+	int32_t lim = ctl==CTRL_SPEED ? 10000 : 1000;
+	return v>lim ? lim : (v<-lim ? -lim : v);
 }
 static uint8_t bConfigSave = 0;
 

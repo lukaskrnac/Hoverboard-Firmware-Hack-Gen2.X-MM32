@@ -62,7 +62,7 @@ ARCH    := -mcpu=cortex-m0 -mthumb
 # -fno-strict-aliasing: the vendor HAL type-puns peripheral pointers (*(u32*)&gpio)
 # -flto: 3 KB less flash (of 30 KB); the SWD tools still find the globals by name
 CFLAGS  := $(ARCH) -Os -flto -g3 -std=gnu11 -ffunction-sections -fdata-sections -fno-common \
-           -fno-strict-aliasing -Wall $(INC) -DMCU_$(MCU)
+           -fno-strict-aliasing -Wall $(INC) -DMCU_$(MCU) -DNO_FOC
 # make TRACE=1: the FOC capture buffer for SWD tools (foc.c, 768 bytes of RAM)
 ifeq ($(TRACE),1)
 CFLAGS  += -DFOC_TRACE

@@ -609,7 +609,7 @@
    "index": 95,
    "name": "hallinvert",
    "kind": "num",
-   "meaning": "hall signals inverted (all three; a 180 deg el shift no pin order gives): 2 = on, 1/0/65535 = off; detect hall sets it"
+   "meaning": "60 deg hall invert (detect hall): 1/0/65535 = off (normal 120 deg), 2 = HALLA inverted, 3 = HALLB+C inverted"
   },
   {
    "index": 96,
@@ -730,6 +730,12 @@
    "name": "bootarmed",
    "kind": "num",
    "meaning": "2 = armed at boot (closed loop: drives the saved mode, holds the wheel in position mode, before any master connected); 1/0/65535 = IDLE at boot until a master arms (Set_Axis_State CLOSED_LOOP, or a v1 frame without state bit 64)"
+  },
+  {
+   "index": 116,
+   "name": "ctrlfast",
+   "kind": "num",
+   "meaning": "inner control loop rate (read at boot): 1 = ~4.4 kHz (target 8192), 2/0/65535 = ~8 kHz (target 4096; pwmres 2250 -> 16 kHz PWM / 8.00 kHz loop)"
   }
  ]
 }
