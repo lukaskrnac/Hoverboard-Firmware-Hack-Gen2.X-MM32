@@ -110,7 +110,7 @@ s32 main(void){
 	//kept driving, up to ~100 W into a standing motor. The phase current modulation limit follows the
 	//shorter low side time (foc.c). The RAM value only takes effect here (the code uses the timer's ARR).
 	if(PWM_RES<2048||PWM_RES>16383) PWM_RES = 8192;
-	uint32_t ctrlTarget = CTRL_FAST==1 ? 8192u : 4096u;
+	uint32_t ctrlTarget = CTRL_FAST==1 ? 4096u : 2048u;
 	pwmDiv = PWM_RES>=ctrlTarget ? 1 : (uint8_t)((ctrlTarget+PWM_RES/2)/PWM_RES);
 	//disarmed at boot (ODrive's startup IDLE): nothing drives until a master arms, Set_Axis_State CLOSED_LOOP
 	//or a v1 command frame without state bit 64 (boot: cmdSource 2, axisState IDLE, wState disabled). It booted

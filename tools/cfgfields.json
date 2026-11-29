@@ -735,7 +735,7 @@
    "index": 116,
    "name": "ctrlfast",
    "kind": "num",
-   "meaning": "inner control loop rate (read at boot): 1 = ~4.4 kHz (target 8192), 2/0/65535 = ~8 kHz (target 4096; pwmres 2250 -> 16 kHz PWM / 8.00 kHz loop)"
+   "meaning": "inner control loop rate (read at boot): 1 = ~8 kHz (target 4096), 2/0/65535 = ~16 kHz (target 2048; pwmres 2250 -> 16 kHz PWM / 16 kHz loop)"
   }
  ]
 }

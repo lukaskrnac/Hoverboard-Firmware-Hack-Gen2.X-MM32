@@ -63,7 +63,7 @@ extern uint16_t pinstorage[128];    //board configuration, loaded from the sim-E
                                          //sine) falls linearly to 0 at templimit; 0/65535 = off
 #define DEAD_TIME pinstorage[114]        //TIM1 dead time, ns, read at boot; 0/65535 = 500 (initialize.c)
 #define BOOT_ARMED pinstorage[115]       //2: armed at boot (closed loop, drives its saved mode); else IDLE until a master arms
-#define CTRL_FAST pinstorage[116]        //inner control loop target: 1 = ~4.4 kHz (target 8192), 2/0/65535 = ~8 kHz (target 4096)
+#define CTRL_FAST pinstorage[116]        //inner control loop target: 1 = ~8 kHz (target 4096), 2/0/65535 = ~16 kHz (target 2048)
 #define HALL_INVERT pinstorage[95]       //60 deg hall invert (detect hall): 2 = HALLA only, 3 = HALLB+C, else as read
 static inline int cfgBool(uint16_t v, int def){ return v==2 ? 1 : (v==1 ? 0 : def); }
 

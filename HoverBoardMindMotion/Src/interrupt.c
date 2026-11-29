@@ -151,12 +151,13 @@ void ADC1_COMP_IRQHandler(void){
 			uint8_t t = ctrlTick++;
 			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=5200 ? 2 : 1);    //keep telemetry/filters at ~4 kHz
 			uint8_t slow = (t&(obsDiv-1))==0;
+			uint8_t avgTick = obsDiv==4 ? ((t&3)==2) : slow;    //stagger vbat/avg away from park() at 16 kHz
 			uint8_t sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
 			uint8_t hasPhase = sine&&FocAvailable();
 			//When adcRest != 0 in sine with phase pins: 15 of 16 TRGOs leave adcRest out so phase pins sample
 			//immediately at CNT = 0 (zero CC4 collision); tick 15 includes adcRest to refresh VBAT cleanly.
-			uint8_t vbatTick = hasPhase&&adcRest ? restOn : slow;
-			if(slow||vbatTick){
+			uint8_t vbatTick = hasPhase&&adcRest ? restOn : avgTick;
+			if(avgTick||vbatTick){
 				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
 				if(!f) f = vr;
 				else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
@@ -194,7 +195,7 @@ void ADC1_COMP_IRQHandler(void){
 			}else if(!busv){
 				busI[0] = busI[1] = 0;
 			}
-			if(slow){
+			if(avgTick){
 				avgvbat();
 				avgItotal();
 			}
