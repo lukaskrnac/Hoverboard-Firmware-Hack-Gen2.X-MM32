@@ -13,6 +13,7 @@ void FocReset(void);           //controllers to zero (mode change, gates off)
 //adc isr, FOC and sine commutation (sine: bus current, I_q and the trip from the phase currents)
 void FocObserve(void);         //sine: I_d / I_q of this period, after HALLModuleCalc()
 void FocMeasure(void);         //phase currents of this pwm period; sets itotal from them. Before the gates
+uint8_t FocSampleOk(void);     //1: this period's phase current sample is valid (below SAMPLE_MAX)
 void FocClearTrip(void);
 
 int32_t CurrentHardMax(void);        //mA, phase current trip

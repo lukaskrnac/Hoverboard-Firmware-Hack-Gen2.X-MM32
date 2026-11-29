@@ -125,7 +125,10 @@ void HALLModuleCalc(HALLType *u){
 		//is that case: the interval is the count, the edge is now.
 		uint32_t per = (CTRL_ARR+18)/36;    //control period, us
 		uint32_t cnt = tim->CNT;
-		if(cnt>per){
+		uint32_t prev = u->HallTime[(i+5)%6];
+		uint32_t thr = per+(per>>2);    //1.25 * per: jitter margin above filtered cnt (< per - 14)
+		if(prev<thr+24&&thr>per) thr = per;
+		if(cnt>thr){
 			u->HallTime[i] = cnt;
 			since = 0;
 		}else{
