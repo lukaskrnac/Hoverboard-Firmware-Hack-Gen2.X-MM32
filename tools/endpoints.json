@@ -626,23 +626,23 @@
    "access": "rw",
    "unit": "foot sensors, 4 bits each (ir1 bits 0-3, ir2 4-7): level while covered 1 low / 2 high (default high), + 4 x input 1 floating / 2 pull-up / 3 pull-down"
   },
-  "hoverboard.config.holdidle": {
+  "hoverboard.config.halldelay": {
    "id": 104,
    "type": "uint16",
    "access": "rw",
-   "unit": "smart FOC position hold: d current at the target after holdidledelay, 0.1 A; pushed off the current rises again, full hold_current at 1.5 hall steps; 0/65535 = off (hold_current all the time)"
+   "unit": "extra Hall + HW filter delay compensation, us (0..200; reuses holdidle word 104): linear sine advance with RPM; 0/65535 = 0"
   },
-  "hoverboard.config.holdidledelay": {
+  "hoverboard.config.sineadv": {
    "id": 105,
    "type": "uint16",
    "access": "rw",
-   "unit": "smart hold: ms in the target's hall sector before the current falls to holdidle (~4.4 A/s); 0/65535 = 500"
+   "unit": "static sine phase advance, 0.1 deg el (reuses holdidledelay word 105): 0/65535 = 0, 1..300 = +0.1..+30.0 deg, 1001..1300 = -0.1..-30.0 deg"
   },
-  "hoverboard.config.curpull": {
+  "hoverboard.config.advload": {
    "id": 106,
    "type": "uint16",
    "access": "rw",
-   "unit": "phase current pullback limit 0.1 A: above it the current loop pulls the current back, no error; it only trips (curtrip, CURRENT_LIMIT_VIOLATION) if the current rises anyway; kept between focimax and curtrip; 0/65535 = 3/4 of curtrip"
+   "unit": "automatic load-dependent sine advance, 0.1 deg el per A of fitotal (reuses curpull word 106): 0/65535 = off, cap +25.0 deg"
   },
   "hoverboard.config.templimit": {
    "id": 107,
@@ -656,11 +656,11 @@
    "access": "rw",
    "unit": "regenerated bus current limit, 0.1 A (from the phase currents): DC_BUS_OVER_REGEN_CURRENT; 0/65535 = off"
   },
-  "hoverboard.config.spinelec": {
+  "hoverboard.config.ctrldiv": {
    "id": 109,
    "type": "uint16",
    "access": "rw",
-   "unit": "spinout detection (FOC): electrical power above this, W, ...; 0/65535 = 10"
+   "unit": "control-loop divider pwmDiv (read at boot; reuses spinelec word 109): 0/65535/1 = 1:1 with PWM (pwmres 3000 -> 12 kHz / 12 kHz), 2..4 = /2../4"
   },
   "hoverboard.config.spinmech": {
    "id": 110,
@@ -697,12 +697,6 @@
    "type": "uint16",
    "access": "rw",
    "unit": "2 = armed at boot (closed loop: drives the saved mode, holds the wheel in position mode, before any master connected); 1/0/65535 = IDLE at boot until a master arms (Set_Axis_State CLOSED_LOOP, or a v1 frame without state bit 64)"
-  },
-  "hoverboard.config.ctrlfast": {
-   "id": 116,
-   "type": "uint16",
-   "access": "rw",
-   "unit": "inner control loop rate (read at boot): 1 = ~4.4 kHz (target 8192), 2/0/65535 = ~8 kHz (target 4096; pwmres 2250 -> 16 kHz PWM / 8.00 kHz loop)"
   },
   "vbus_voltage": {
    "id": 256,

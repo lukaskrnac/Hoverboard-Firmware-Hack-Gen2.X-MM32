@@ -105,18 +105,17 @@
 	F(101, 1, "ir1") \
 	F(102, 1, "ir2") \
 	F(103, 0, "irmode") \
-	F(104, 0, "holdidle") \
-	F(105, 0, "holdidledelay") \
-	F(106, 0, "curpull") \
+	F(104, 0, "halldelay") \
+	F(105, 0, "sineadv") \
+	F(106, 0, "advload") \
 	F(107, 0, "templimit") \
 	F(108, 0, "regenmax") \
-	F(109, 0, "spinelec") \
+	F(109, 0, "ctrldiv") \
 	F(110, 0, "spinmech") \
 	F(111, 0, "autooff") \
 	F(112, 0, "batdeadoff") \
 	F(113, 0, "tempderate") \
 	F(114, 0, "deadtime") \
 	F(115, 0, "bootarmed") \
-	F(116, 0, "ctrlfast") \
 
-#define CFG_FIELD_COUNT 117
+#define CFG_FIELD_COUNT 116

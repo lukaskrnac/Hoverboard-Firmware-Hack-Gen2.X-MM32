@@ -22,6 +22,10 @@ extern uint16_t pinstorage[128];    //board configuration, loaded from the sim-E
 #define HOLD_WINDOW pinstorage[66]       //hold within this of the target, 0.01 hall step, default 150
 #define HOLD_IDLE pinstorage[104]        //smart hold: d current at the target after HOLD_IDLE_DELAY, 0.1 A; 0 = off (foc.c)
 #define HOLD_IDLE_DELAY pinstorage[105]  //smart hold: ms at the target before the current falls, default 500
+#define HALL_DELAY pinstorage[104]       //NO_FOC (word 104 / holdidle): extra hall/HW delay comp, us (0..200; 0/65535 = 0)
+#define SINE_ADV pinstorage[105]         //NO_FOC (word 105 / holdidledelay): static sine advance, 0.1 deg el (1..300 = +0.1..+30 deg, 1001..1300 = -0.1..-30 deg, 0/65535 = 0)
+#define ADV_LOAD pinstorage[106]         //NO_FOC (word 106 / curpull): auto load advance, 0.1 deg el per A of fitotal (0/65535 = off, cap +25 deg)
+#define CTRL_DIV pinstorage[109]         //NO_FOC (word 109 / spinelec): control-loop divider pwmDiv at boot (0/65535/1 = 1:1 with PWM, 2..4 = /2../4)
 #define POS_ACCEL pinstorage[67]         //FOC position approach accel / braking, 0.01 turns/s^2, default 2000
 #define TORQUE_RAMP_RATE pinstorage[68]  //TORQUE_RAMP input mode, 0.01 Nm/s, default 1 (ODrive 0.01)
 #define INERTIA pinstorage[69]           //torque feed forward of the trajectory accel, 0.0001 Nm/(turn/s^2), default 0
@@ -63,7 +67,6 @@ extern uint16_t pinstorage[128];    //board configuration, loaded from the sim-E
                                          //sine) falls linearly to 0 at templimit; 0/65535 = off
 #define DEAD_TIME pinstorage[114]        //TIM1 dead time, ns, read at boot; 0/65535 = 500 (initialize.c)
 #define BOOT_ARMED pinstorage[115]       //2: armed at boot (closed loop, drives its saved mode); else IDLE until a master arms
-#define CTRL_FAST pinstorage[116]        //inner control loop target: 1 = ~4.4 kHz (target 8192), 2/0/65535 = ~8 kHz (target 4096)
 #define HALL_INVERT pinstorage[95]       //60 deg hall invert (detect hall): 2 = HALLA only, 3 = HALLB+C, else as read
 static inline int cfgBool(uint16_t v, int def){ return v==2 ? 1 : (v==1 ? 0 : def); }
 

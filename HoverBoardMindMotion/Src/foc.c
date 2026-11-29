@@ -39,19 +39,21 @@
 //modulation limits from the low side time the op-amps need either side of the sample (2.5 us): FOC 94 % at
 //8192 (+-3.4 us; 4.39 kHz), sine's valid phase currents to 95.3 % (+-2.73 us). The low side half time is
 //(1 - m) T / 4: at 4096 (8.8 kHz) 88 / 90.4 %, at 2048 (17.6 kHz) 76 / 81 % (FocInit())
-static int32_t sampleMax = 31200;
 #ifndef NO_FOC
+static int32_t sampleMax = 31200;
 static int32_t modMax = 30802;
 #define MOD_MAX modMax
 #define FW_MA_PER_RPM 8                 //field weakening d current limit per rpm (below)
-#endif
 #define SAMPLE_MAX sampleMax
 #define INV_SQRT3_Q15 18919
+#endif
 
-static int32_t cfg(uint16_t v, int32_t def){ return cfgOrDefault(v, def); }    //0 and 65535 (an unset word) = default
-#define GAIN()   cfg(IPHASE_GAIN, 515)    //0.1 mA per adc count
 static __attribute__((noinline)) int32_t cfgMax(uint16_t v, int32_t def, int32_t max){ int32_t x = cfgOrDefault(v, def); return x>max ? max : x; }
 #define IMAX_CFG() (cfgMax(FOC_IMAX, 100, 1000)*100) //mA, current_soft_max as set (<= 100 A)
+
+#ifndef NO_FOC
+static int32_t cfg(uint16_t v, int32_t def){ return cfgOrDefault(v, def); }    //0 and 65535 (an unset word) = default
+#define GAIN()   cfg(IPHASE_GAIN, 515)    //0.1 mA per adc count
 #define IMAX()   CurrentImax()              //mA, the limit in use (below the pullback limit)
 #define KP()     cfg(CUR_KP, 400)         //mV per A
 #define KI()     cfgMax(CUR_KI, 300, 3000)    //V per A*s (32 bit integrator steps up to ~3700)
@@ -72,14 +74,14 @@ static uint8_t dqOk, rejDq;
 #define ANGLE_JUMP 2731               //15 deg el: the filter starts again
 volatile uint16_t focGlitches;     //samples replaced by the median, diagnostic
 static int32_t ia, ib, ic;         //mA, this period
+static int32_t iqAcc, idAcc;
+static uint8_t sampleOk;           //this period's phase currents are valid
+static int32_t itotalPhase;        //the last bus current from them (sine above MOD_MAX keeps it)
+#endif
 
 volatile int32_t focIdRef;
 volatile int16_t focId, focIq;
 volatile int16_t focIqF, focIdF;   //focIq, focId averaged over ~32 periods (7 ms), telemetry
-static int32_t iqAcc, idAcc;
-static uint8_t sampleOk;           //this period's phase currents are valid
-static int32_t itotalPhase;        //the last bus current from them (sine above MOD_MAX keeps it)
-static int32_t tripLim = 20000;    //cached CurrentHardMax() for fast per-tick trip check
 volatile uint8_t focTrip;
 
 #ifndef NO_FOC
@@ -195,6 +197,7 @@ static void trace(int32_t id, int32_t iq, int32_t vd, int32_t vq, int16_t th, in
 #define TRACE_FREEZE() ((void)0)
 #endif
 volatile int16_t focTripI[3];    //phase currents of the sample that tripped, mA
+#ifndef NO_FOC
 static int32_t median9(const int16_t* h){    //insertion sort of a copy
 	int16_t v[HIST];
 	for(uint8_t i=0;i<HIST;i++){
@@ -215,7 +218,6 @@ static volatile u32* adcResultReg(uint16_t io){
 	return 0;
 }
 
-#ifndef NO_FOC
 int32_t FocIqSetpoint(void){    //mA, motor frame (voltage mode: the limit in the command's direction)
 	return focVoltMode ? (focVCmd>0 ? IMAX() : (focVCmd<0 ? -IMAX() : 0)) : focIqRef;
 }
@@ -231,16 +233,30 @@ int32_t CurrentHardMax(void){    //mA: phase current trip (ODrive current_hard_m
 //< pullback (above it the current loop pulls the current back, no error; park()) < current_hard_max (the
 //trip: the current rose anyway, a loss of control)
 int32_t CurrentPullback(void){    //mA
+#ifdef NO_FOC
+	return CurrentHardMax()*3/4;    //word 106 is repurposed for ADV_LOAD under NO_FOC
+#else
 	int32_t h = CurrentHardMax(), p = cfgOrDefault(CUR_PULLBACK, 0)*100;
 	if(!p) p = h*3/4;
 	if(p>h*9/10) p = h*9/10;
 	return p;
+#endif
 }
 int32_t CurrentImax(void){    //mA
 	int32_t i = IMAX_CFG(), c = CurrentPullback()*9/10;
 	return (i<c ? i : c)*derate>>10;    //temperature derating (TEMP_DERATE)
 }
 
+#ifdef NO_FOC
+uint8_t FocSensing(void){ return 0; }
+uint8_t FocAvailable(void){ return 0; }
+uint8_t FocSampleOk(void){ return 0; }
+void FocInit(void){}
+void FocReset(void){}
+void FocClearTrip(void){ focTrip = 0; }
+void FocMeasure(void){}
+void FocObserve(void){}
+#else
 uint8_t FocSensing(void){    //phase currents measured (FOC, or sine on a board with the current pins)
 	return adc1&&adc2&&offValid&&COMMUTATION(DRIVEMODE)!=COMMUT_BLOCK;
 }
@@ -254,32 +270,22 @@ uint8_t FocSampleOk(void){
 }
 
 void FocInit(void){
-#ifndef NO_FOC
 	modMax = 32768-446956L*36/(int32_t)TIM1->ARR;      //32768 * 4 * 3.41 us / T, T = ARR/36 us
-#endif
 	sampleMax = 32768-357826L*36/(int32_t)TIM1->ARR;   //2.73 us
 	adc1 = adcResultReg(IPHASEAPIN);
 	adc2 = adcResultReg(IPHASEBPIN);
-	tripLim = CurrentHardMax();
 	FocReset();
 }
 
 void FocReset(void){
-#ifndef NO_FOC
 	focHold = 0;
 	intD = intQ = 0;
 	fwId = 0;
 	focIqRef = 0;
 	focVCmd = 0;
 	FocSpeedReset();
-#else
-	dqOk = 0;
-	rejDq = 0;
-	tripN = 0;
-#endif
 }
 
-#ifndef NO_FOC
 int32_t FocFieldWeakening(void){    //mA, <= 0
 	return fwId;
 }
@@ -287,7 +293,6 @@ int32_t FocFieldWeakening(void){    //mA, <= 0
 uint8_t FocHoldOff(void){
 	return focTrip||(!offValid&&realspeed!=0);    //offsets need the zero vector: it brakes a turning wheel
 }
-#endif
 
 void FocClearTrip(void){
 	focTrip = 0;
@@ -336,32 +341,10 @@ void FocMeasure(void){
 		case 2: ia = c1; ic = c2; ib = -ia-ic; break;
 		default: ia = c1; ib = c2; ic = -ia-ib; break;
 	}
-	//sine above that: the low side time is too short for a valid sample. (It was MOD_MAX: at the sine's
-	//top speed (95 %) the bus current and I_d / I_q read the value from the acceleration, 2.5 A / 3.5 A
-	//instead of 0.4 / 0.7.) itotal stays the shunt's, sampled in the active vectors (interrupt.c busv; it
-	//was itotalPhase, frozen at its last valid value from ~10 turns/s with field advance up). Nor in a regen
-	//short (bldc.c RegenShort): the low sides conduct for its duty only, at 4 % for ~1 us around the counter's
-	//zero, the samples read the saturated amplifiers (F031: CURRENT_LIMIT_VIOLATION in every sine braking)
 	if(sine&&(regenShort||pwm>SAMPLE_MAX||pwm<-SAMPLE_MAX)){
 		dqOk = 0;
 		return;
 	}
-#ifdef NO_FOC
-	{
-		int32_t pk = ia<0 ? -ia : ia, t2 = ib<0 ? -ib : ib, t3 = ic<0 ? -ic : ic;
-		if(t2>pk) pk = t2;
-		if(t3>pk) pk = t3;
-		if(pk>tripLim){
-			if(++tripN>=3){
-				focTrip = 1;
-				focTripI[0] = (int16_t)ia; focTripI[1] = (int16_t)ib; focTripI[2] = (int16_t)ic;
-				TRACE_FREEZE();
-			}
-		}else{
-			tripN = 0;
-		}
-	}
-#endif
 	itotal = itotalPhase;    //from the previous period's filtered currents (park())
 	sampleOk = 1;
 }
@@ -375,20 +358,10 @@ static void park(int32_t* id, int32_t* iq, int16_t thS){
 	int32_t d = ((alpha>>2)*sc.hCos>>13)+((beta>>2)*sc.hSin>>13);
 	int32_t q = ((beta>>2)*sc.hCos>>13)-((alpha>>2)*sc.hSin>>13);
 	int32_t trip = CurrentHardMax(), soft = CurrentPullback();    //soft: the loop pulls the current back (FocControl)
-	tripLim = trip;
 	int32_t pk = ia<0 ? -ia : ia, t2 = ib<0 ? -ib : ib, t3 = ic<0 ? -ic : ic;
 	if(t2>pk) pk = t2;
 	if(t3>pk) pk = t3;
-	//glitch filter (see the top): a period more than 3 A off both of the last two accepted d / q (nearly
-	//constant at any speed) is held at the last, for up to 4 periods; it starts again after an angle jump
-	//(start, reversal, sector centre at low speed). Against the last accepted sample alone, a glitch just
-	//under the threshold was taken and then the true samples were rejected as glitches for 4 periods: 1 ms of
-	//a 2.7 A wrong q current, the loop drove the real one 1.5 A off, a bump at speed (trace, 8 turns/s, 2-4
-	//per 10 s with bus traffic); the sample before it still takes them. (A median of the last 3 fixed that
-	//but lagged the current loop's own fast changes: after a 31 deg tracker snap at 9 A of acceleration the
-	//d current fell 2 A per period, was held at its old value as a glitch, the loop drove 12 A, a 30 A trip.)
-	int32_t obsStep = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=5200 ? 2 : 1);
-	int16_t dth = (int16_t)(thS-lastThS-HALL1.MoveDir*HALL1.IncAngle*obsStep);
+	int16_t dth = (int16_t)(thS-lastThS-HALL1.MoveDir*HALL1.IncAngle);
 	lastThS = thS;
 	uint8_t restart = !dqOk||dth>ANGLE_JUMP||dth<-ANGLE_JUMP;
 	uint8_t offLast = d-lastD>GLITCH_MA||lastD-d>GLITCH_MA||q-lastQ>GLITCH_MA||lastQ-q>GLITCH_MA;
@@ -407,9 +380,6 @@ static void park(int32_t* id, int32_t* iq, int16_t thS){
 	if(restart){ prevD = lastD = d; prevQ = lastQ = q; }
 	else if(!rejDq){ prevD = lastD; prevQ = lastQ; lastD = d; lastQ = q; }
 	*id = d; *iq = q;
-	//above the pullback limit two periods in a row: FocControl pulls the current back (no error); still rising
-	//to the trip level (CurrentHardMax) means the loop lost control: the gates go off, CURRENT_LIMIT_VIOLATION
-#ifndef NO_FOC
 	pk = ia<0 ? -ia : ia; t2 = ib<0 ? -ib : ib; t3 = ic<0 ? -ic : ic;
 	if(t2>pk) pk = t2;
 	if(t3>pk) pk = t3;
@@ -424,7 +394,6 @@ static void park(int32_t* id, int32_t* iq, int16_t thS){
 	}else{
 		tripN = 0;
 	}
-#endif
 	//bus current = sum of duty * phase current; the CCRs read back are the ones active in this period
 	int32_t n = (int32_t)PWM_PERIOD;
 	itotalPhase = ((n-(int32_t)TIM1->CCR1)*ia+(n-(int32_t)TIM1->CCR2)*ib+(n-(int32_t)TIM1->CCR3)*ic)/n/10;
@@ -440,6 +409,7 @@ void FocObserve(void){    //sine: I_d / I_q for telemetry
 	int32_t id, iq;
 	if(sampleOk) park(&id, &iq, hallAngleSample);
 }
+#endif
 
 #ifndef NO_FOC
 static void zeroVector(void){

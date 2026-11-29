@@ -181,6 +181,7 @@ void speedupdate(void){
 		if((!band||dr>0)&&derate<1024) derate++; else if(dr<0&&derate>0) derate--;
 		uint32_t trip = (hot ? ERR_INVERTER_OVER_TEMP : 0)|(overcurrent ? ERR_DC_BUS_OVER_CURRENT : 0)|
 		                (fitotal<-(int32_t)cfgDef(REGEN_MAX, 6553)*10 ? ERR_DC_BUS_OVER_REGEN_CURRENT : 0);
+#ifndef NO_FOC
 		//spinout (ODrive): FOC draws power (electrical > SPIN_ELEC W) while I_q * kt * speed says it brakes
 		//(mechanical < -SPIN_MECH W) for 50 ms: the rotor angle is wrong (hall angles, a slipped tracker).
 		//Both signed only with the phase currents. Bus power: vbat * the phase-derived bus current.
@@ -192,6 +193,25 @@ void speedupdate(void){
 			else spin = 0;
 		}else spin = 0;
 		if(spin>=25) trip |= ERR_SPINOUT_DETECTED;
+#else
+		{
+			//Sine advance (every ~2 ms, zero ADC ISR overhead): static SINE_ADV (word 105) + automatic
+			//load-dependent advance ADV_LOAD (word 106, 0.1 deg el per A of fitotal, capped at +25 deg).
+			uint16_t sv = SINE_ADV;
+			int32_t deg10 = 0;
+			if(sv>=1&&sv<=300) deg10 = (int32_t)sv;
+			else if(sv>=1001&&sv<=1300) deg10 = -(int32_t)(sv-1000);
+			int32_t al = cfgDef(ADV_LOAD, 0);
+			if(al>0&&fitotal>0){
+				if(al>100) al = 100;
+				int32_t ld = fitotal*al/100;    //fitotal 0.01 A -> 0.1 deg
+				if(ld>250) ld = 250;            //safety cap: +25.0 deg max
+				deg10 += ld;
+			}
+			if(deg10>450) deg10 = 450; else if(deg10<-300) deg10 = -300;
+			sineAdvAng = (int16_t)(deg10*182/10);    //65536/360 = 182.04 per deg
+		}
+#endif
 		if(hwOcFault){ hwOcFault = 0; trip |= ERR_DRV_FAULT; }    //repeated breaks of the break input (interrupt.c)
 		if(*(volatile uint16_t*)&hallScore>=HALL_TRIP) trip |= ERR_MISSING_ESTIMATE;    //hall sensor fault (hallhandle.c), also disarmed
 		//CANSimple: disarm until Clear_Errors (IDLE from the next pass; the gates are off now). v1 masters
@@ -490,21 +510,21 @@ void speedupdate(void){
 void BlockBrake(uint8_t on){
 	if(!on||COMMUTATION(DRIVEMODE)!=COMMUT_BLOCK){
 		if(blockbrake){
-			NVIC_DisableIRQ(ADC_COMP_IRQn);
+			__disable_irq();
 			blockbrake = 0;
 			brakeduty = 0;
 			step = 0;    //the hall isr commutates at its next run
 			if(COMMUTATION(DRIVEMODE)==COMMUT_BLOCK) commutate();
-			NVIC_EnableIRQ(ADC_COMP_IRQn);
+			__enable_irq();
 		}
 		return;
 	}
 	if(!blockbrake){
-		NVIC_DisableIRQ(ADC_COMP_IRQn);
+		__disable_irq();
 		blockbrake = 1;
 		brakeduty = 0;
 		tim1Outputs(TIM_OCMode_PWM1, TIM_CCER_CC1NEN|TIM_CCER_CC2NEN|TIM_CCER_CC3NEN);    //low sides only
-		NVIC_EnableIRQ(ADC_COMP_IRQn);
+		__enable_irq();
 	}
 	brakeduty += 6;    //called every ~2 ms
 	if(brakeduty>1001) brakeduty = 1001;

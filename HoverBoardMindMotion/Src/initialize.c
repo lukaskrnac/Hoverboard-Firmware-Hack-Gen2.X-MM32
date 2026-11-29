@@ -259,6 +259,24 @@ __attribute__((noinline)) void adc_Init(void){
 	//the battery, bus shunt and (both) phase current pins that have an adc channel: analog, in the scan
 	//adcRest: the channels before the last phase pin that are not phase pins (adcs[] in channel order), left
 	//out of the control sample in sine / FOC (interrupt.c)
+#ifdef NO_FOC
+	adcRest = 0;
+	for(uint8_t i=0;i<ADCCOUNT;i++){
+		uint16_t io = adcs[i].io;
+		if(io!=VBATPIN&&io!=ITOTALPIN) continue;
+		pinMode(io, INPUT_ADC);
+		ADC1->ADCHS |= 1u<<adcs[i].channel;    //(the sample time is set above)
+	}
+#ifdef MCU_OPAMPS
+	static const uint8_t opOut[3] = { PA6, PB2, PB10 };
+	uint32_t csr = 0;
+	for(uint8_t k=0;k<3;k++){
+		if(opOut[k]==ITOTALPIN) csr |= 1u<<(8*k);
+	}
+	RCC->APB2ENR |= 1u<<15;
+	*(volatile uint32_t*)0x40013C10 = csr;
+#endif
+#else
 	uint8_t phases = IPHASEAPIN<PINCOUNT&&IPHASEBPIN<PINCOUNT;
 	uint32_t seen = 0;
 	for(uint8_t i=0;i<ADCCOUNT;i++){
@@ -280,6 +298,7 @@ __attribute__((noinline)) void adc_Init(void){
 	}
 	RCC->APB2ENR |= 1u<<15;    //(also with none: csr 0 leaves them off)
 	*(volatile uint32_t*)0x40013C10 = csr;
+#endif
 #endif
 
 	ADC1->ADCR |= ADC_CR_ADIE;    //end of conversion interrupt

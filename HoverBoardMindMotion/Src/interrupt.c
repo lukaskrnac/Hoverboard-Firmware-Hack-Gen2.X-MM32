@@ -57,7 +57,11 @@ static uint16_t hwOcScore;
 //adcRest 0: nothing to leave out (the phase pins are the lowest channels, as on the SPIN05 bench board).
 extern uint32_t adcRest;    //initialize.c adc_Init()
 static volatile uint8_t busPending, busWhich;
+#ifdef NO_FOC
+static uint32_t itotalMask, adcScanMask;
+#else
 static uint16_t busLead;
+#endif
 static volatile uint32_t busT;
 static int32_t busI[2];              //0.01 A, the last sample of each window
 static int32_t shuntCurrent(int32_t a){    //an adc reading of the shunt -> 0.01 A (0 below the zero)
@@ -82,7 +86,13 @@ int32_t McuTemp(void){
 	return 250+uv*10/4801;
 }
 void BusSampleCheck(void){
-	if(busPending&&millis-busT>2){ busPending = 0; adcTrigger(ADC_CR_T1_TRIG); }    //(adcRest: the next CC4 run restores the scan)
+	if(busPending&&millis-busT>2){
+		busPending = 0;
+#ifdef NO_FOC
+		if(adcScanMask) ADC1->ADCHS = adcScanMask;
+#endif
+		adcTrigger(ADC_CR_T1_TRIG);
+	}
 }
 
 
@@ -91,15 +101,20 @@ void TIM1_BRK_UP_TRG_COM_IRQHandler(void){
   TIM_ClearITPendingBit(TIM1, TIM_IT_COM);
 }
 
+//Hall sensor capture interrupts (TIM2 or TIM3, whichever HALLTIM_Init selected)
+void TIM2_IRQHandler(void){ HallEdgeIRQ(); }
+void TIM3_IRQHandler(void){ HallEdgeIRQ(); }
+
 void ADC1_COMP_IRQHandler(void){
 	if(ADC_GetFlagStatus(ADC1, ADC_IT_AWD) != RESET) {
     ADC_ClearFlag(ADC1, ADC_IT_AWD);
-		//sine / FOC with phase current pins sample the shunt in the zero vector (all low sides on), where it
-		//carries no current, only switching noise: at pwmres 2048 near full modulation the window is a few us,
-		//the shunt (3rd in the scan) lands on an edge, ~80 A equivalent spikes (each one a break, the gates off
-		//for 2 periods, the current loop restarting from 0 V against the back-EMF: a 7 A kick). There only the
-		//conversion inside an active vector (CC4, busPending, see busv below) counts.
+		//In sine mode the TRGO sample sits in the zero vector (all low sides on), where the shunt sees only
+		//switching noise; only active-vector CC4 samples (busPending) or block-mode samples trip AWDG.
+#ifdef NO_FOC
+		if(busPending||COMMUTATION(DRIVEMODE)==COMMUT_BLOCK){
+#else
 		if(busPending||!(COMMUTATION(DRIVEMODE)!=COMMUT_BLOCK&&FocAvailable())){
+#endif
 			TIM_GenerateEvent(TIM1, TIM_EventSource_Break);
 			gatesOutput(0);    //AOE off too: the gates stay off until the control step (HWOC_HOLD) arms them
 			TIM1->SR = ~TIM_SR_BI;    //no hit (only the break input counts)
@@ -108,7 +123,11 @@ void ADC1_COMP_IRQHandler(void){
   }
 	if(RESET != ADC_GetITStatus(ADC1, ADC_IT_EOC)) {
 		if(busPending){    //the CC4 sample inside an active vector: the bus current, then back to the control sample
+#ifdef NO_FOC
+			ADC1->ADCHS = adcScanMask;
+#else
 			ADC1->ADCHS &= ~adcRest;
+#endif
 			adcTrigger(ADC_CR_T1_TRIG);
 			busPending = 0;
 			busI[busWhich] = shuntCurrent(analogRead(ITOTALPIN));
@@ -128,10 +147,17 @@ void ADC1_COMP_IRQHandler(void){
 			poweron++;
 		}else if(poweron==127){//divide by 128
 			itotaloffset = itotaloffset>>7;
+#ifdef NO_FOC
+			adcScanMask = ADC1->ADCHS;
+#endif
 			for(uint8_t i=0;i<ADCCOUNT;i++){
 				if(adcs[i].io==ITOTALPIN){
+#ifdef NO_FOC
+					itotalMask = 1u<<adcs[i].channel;
+#else
 					busLead = 23;    //the middle of the 7.5 cycle sample, 120 per channel converted before the shunt
 					for(uint32_t m=ADC1->ADCHS&((1u<<adcs[i].channel)-1);m;m&=m-1) busLead += 120;
+#endif
 					if(AWDG){    //hardware current limit, only if the current sense pin has an adc channel
 						ADC_AnalogWatchdogCmd(ADC1, ENABLE);
 						ADC_AnalogWatchdogThresholdsConfig(ADC1, (uint16_t)(AWDG+itotaloffset), 0);
@@ -146,53 +172,34 @@ void ADC1_COMP_IRQHandler(void){
 			poweron++;
 		}else{
 #ifdef NO_FOC
-			static uint8_t ctrlTick;
-			static uint8_t restOn = 1;    //adc_Init() starts with adcRest enabled in ADCHS
-			uint8_t t = ctrlTick++;
-			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=5200 ? 2 : 1);    //keep telemetry/filters at ~4 kHz
-			uint8_t slow = (t&(obsDiv-1))==0;
+			static uint8_t obsCnt;
+			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=3800 ? 3 : (CTRL_ARR<=5200 ? 2 : 1));    //~4 kHz telemetry/avg
+			uint8_t slow = 0;
+			if(++obsCnt>=obsDiv){ obsCnt = 0; slow = 1; }
 			uint8_t sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
-			uint8_t hasPhase = sine&&FocAvailable();
-			//When adcRest != 0 in sine with phase pins: 15 of 16 TRGOs leave adcRest out so phase pins sample
-			//immediately at CNT = 0 (zero CC4 collision); tick 15 includes adcRest to refresh VBAT cleanly.
-			uint8_t vbatTick = hasPhase&&adcRest ? restOn : slow;
-			if(slow||vbatTick){
+			if(slow){
 				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
 				if(!f) f = vr;
 				else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
 				vrefint = (uint16_t)f;
+				if(vrefint){
+					uint32_t vg = VBAT_GAIN, vd = VBAT_DIVIDER, a = analogRead(VBATPIN);
+					if(vd>4368) vd = 4368;
+					int32_t vb = (int32_t)(vg&&vg!=0xFFFF ? vg*a/25u*3u/vrefint : vd*a*120u/vrefint);
+					static uint8_t vbHeld;
+					if(vbat>0&&(vb>vbat+vbat/12||vb<vbat-vbat/12)&&vbHeld<3) vbHeld++;
+					else{ vbat = vb; vbHeld = 0; }
+				}
 			}
-			if(vbatTick&&vrefint){
-				uint32_t vg = VBAT_GAIN, vd = VBAT_DIVIDER, a = analogRead(VBATPIN);
-				if(vd>4368) vd = 4368;
-				int32_t vb = (int32_t)(vg&&vg!=0xFFFF ? vg*a/25u*3u/vrefint : vd*a*120u/vrefint);
-				static uint8_t vbHeld;
-				if(vbat>0&&(vb>vbat+vbat/12||vb<vbat-vbat/12)&&vbHeld<3) vbHeld++;
-				else{ vbat = vb; vbHeld = 0; }
-			}
+			uint8_t busv = sine&&itotalMask&&(TIM1->BDTR&TIM_BDTR_MOEN);
 			if(!sine&&vrefint){
 				itotal = blockbrake ? 0 : shuntCurrent(analogRead(ITOTALPIN));
-			}
-			uint8_t skipPhase = 0;
-			if(hasPhase&&adcRest&&restOn){
-				ADC1->ADCHS &= ~adcRest;
-				restOn = 0;
-				skipPhase = 1;
-			}else if(!hasPhase&&adcRest&&!restOn){
-				ADC1->ADCHS |= adcRest;
-				restOn = 1;
-			}
-			uint8_t busv = sine&&ITOTALPIN<PINCOUNT&&(TIM1->BDTR&TIM_BDTR_MOEN);
-			uint8_t busAllow = busv&&(pwmDiv>=2||PWM_PERIOD>=4096);
-			if(sine&&!skipPhase){
-				//fast phase-current read + curtrip every control period; sets itotal = itotalPhase when valid
-				FocMeasure();
-			}
-			if(busAllow&&!FocSampleOk()){
+			}else if(busv){
 				sort3(cc);
 				itotal = ((cc[1]-cc[0])*busI[0]+(cc[2]-cc[1])*busI[1])/(int32_t)PWM_PERIOD;
-			}else if(!busv){
+			}else{
 				busI[0] = busI[1] = 0;
+				if(sine) itotal = 0;
 			}
 			if(slow){
 				avgvbat();
@@ -206,7 +213,7 @@ void ADC1_COMP_IRQHandler(void){
 			}else if(hwOcHold) hwOcHold--;
 			if(hwOcScore) hwOcScore--;
 			//the only place the gates are switched while running
-			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold||(sine&&focTrip)));
+			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold));
 			HALL1.CMDDIR = -dir;
 			HALLModuleCalc(&HALL1);    //also with the gates off: speed and odometry keep tracking a coasting wheel
 			uint8_t rs = RegenShort(realspeed&&BAT_SET(BAT_FULL)&&vbat*10>(int32_t)BAT_FULL+500);
@@ -225,27 +232,28 @@ void ADC1_COMP_IRQHandler(void){
 				pwm_gen.Beta  = ipark1.Beta;
 				PWM_GEN_calc(&pwm_gen);
 				Update_PWM(&pwm_gen);
-				if(slow&&!skipPhase) FocObserve();
 			}
-			//Schedule CC4 bus-shunt sample ONLY when phase currents are unavailable (no pins or above SAMPLE_MAX)
-			//and there is a full PWM period before the next TRGO (zero collision). On tick 14 prepare adcRest
-			//so odd tick 15 refreshes VBAT on TRGO without colliding with slow ticks (0, 2, 4, ...).
-			int32_t at = 0;
-			if(busAllow&&!FocSampleOk()&&slow&&((t&15)!=14)){
+			//Single-channel CC4 DC-shunt sample (1.67 us total, 0.32 us sample center): fits cleanly inside
+			//a 12 kHz (83.3 us) PWM period without colliding with the next TRGO at CNT = 0.
+			if(busv&&slow){
 				busWhich ^= 1;
-				int32_t a = cc[busWhich], b = cc[busWhich+1], c = (a+b)/2+busLead;
-				if(b-a>=BUS_MINW&&c<(int32_t)PWM_PERIOD) at = c;
-				else busI[busWhich] = 0;
-			}
-			if(at){
-				if(adcRest) ADC1->ADCHS |= adcRest;
-				TIM1->CCR4 = (uint16_t)at;
-				busT = millis;
-				busPending = 1;
-				adcTrigger(ADC_CR_TIM1_CC4);
-			}else if(hasPhase&&adcRest&&((t&15)==14)){
-				ADC1->ADCHS |= adcRest;
-				restOn = 1;
+				int32_t a = cc[busWhich], b = cc[busWhich+1];
+				if(b-a<BUS_MINW){
+					busI[busWhich] = 0;
+				}else{
+					int32_t mid = (a+b)/2;
+					if(mid>=500&&mid<(int32_t)PWM_PERIOD-100){
+						int32_t now = (int32_t)TIM1->CNT;
+						uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
+						if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){
+							ADC1->ADCHS = itotalMask;
+							TIM1->CCR4 = (uint16_t)mid;
+							busT = millis;
+							busPending = 1;
+							adcTrigger(ADC_CR_TIM1_CC4);
+						}
+					}
+				}
 			}
 #else
 			{

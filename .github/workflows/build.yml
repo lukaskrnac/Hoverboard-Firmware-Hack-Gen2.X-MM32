@@ -1,7 +1,7 @@
-name: Build SPIN05 6374 8kHz Sine
+name: Build SPIN05 6374 12kHz Hall-IRQ
 on:
   push:
-    branches: [motor-6374-8khz-sine]
+    branches: [motor-6374-12khz-hall-irq]
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,6 +41,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: SPIN05-6374-8khz-sine
+          name: SPIN05-6374-12khz-hall-irq
           path: artifacts/
           retention-days: 90

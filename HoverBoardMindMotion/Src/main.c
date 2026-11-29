@@ -110,8 +110,14 @@ s32 main(void){
 	//kept driving, up to ~100 W into a standing motor. The phase current modulation limit follows the
 	//shorter low side time (foc.c). The RAM value only takes effect here (the code uses the timer's ARR).
 	if(PWM_RES<2048||PWM_RES>16383) PWM_RES = 8192;
-	uint32_t ctrlTarget = CTRL_FAST==1 ? 8192u : 4096u;
-	pwmDiv = PWM_RES>=ctrlTarget ? 1 : (uint8_t)((ctrlTarget+PWM_RES/2)/PWM_RES);
+#ifdef NO_FOC
+	{
+		uint32_t d = (uint32_t)cfgDef(CTRL_DIV, 1);
+		pwmDiv = d>=2&&d<=4 ? (uint8_t)d : 1;    //default 1:1 with PWM (e.g. pwmres 3000 -> 12 kHz PWM / 12 kHz loop)
+	}
+#else
+	pwmDiv = PWM_RES>=8192 ? 1 : (uint8_t)((8192u+PWM_RES/2)/PWM_RES);
+#endif
 	//disarmed at boot (ODrive's startup IDLE): nothing drives until a master arms, Set_Axis_State CLOSED_LOOP
 	//or a v1 command frame without state bit 64 (boot: cmdSource 2, axisState IDLE, wState disabled). It booted
 	//armed: in position mode it held the wheel with current before anything had connected. BOOT_ARMED 2: armed.
@@ -132,13 +138,22 @@ s32 main(void){
 	//control step's outputs hold for its whole period. RCR is preloaded: from the next update on.
 	TIM1->RCR = (uint32_t)(2*pwmDiv-1);
 	TIM1->CR2 = (TIM1->CR2&~TIM_CR2_MMS)|TIM_CR2_MMS_UPDATE;
-	//systick config
+	//initialize motor control state before enabling Hall and ADC interrupts
+	PWM_GEN_init(&pwm_gen);
+	HALLModuleInit(&HALL1);
+	FocInit();
 	//timer1 commutation interrupt config
-	NVIC_Configure(TIM1_BRK_UP_TRG_COM_IRQn, 1);
+	NVIC_Configure(TIM1_BRK_UP_TRG_COM_IRQn, 2);
 	//vbat
 	adc_Init();
+	//Hall capture interrupt (highest priority: instant block commutation and exact sine edge capture)
+	{
+		TIM_TypeDef* htim = halltimen ? TIM2 : TIM3;
+		htim->SR = ~(TIM_SR_CC1I|TIM_SR_CC1O|TIM_SR_UI);
+	}
+	NVIC_Configure(halltimen ? TIM2_IRQn : TIM3_IRQn, 0);
 	//adc interrupt
-	NVIC_Configure(ADC_COMP_IRQn, 0);
+	NVIC_Configure(ADC_COMP_IRQn, 1);
 	#ifdef WATCHDOG
 	Iwdg_Init(IWDG_Prescaler_32, 625);    //LSI 40 kHz / 32 / 625 = 500 ms (LSI tolerance: >= ~330 ms); waits below use DelayFed()
 	#endif
@@ -158,9 +173,6 @@ s32 main(void){
 	Melody(5, 50);    //power on melody
 	ADC_SoftwareStartConvCmd(ADC1, ENABLE);    //Software start conversion
 
-	PWM_GEN_init(&pwm_gen);
-	HALLModuleInit(&HALL1);
-	FocInit();
 	ImuInit();    //configured IMU pins: the chip set up, read in the main loop
   while(1) {
 		RemotePoll();    //received frames and replies, as soon as they arrive
