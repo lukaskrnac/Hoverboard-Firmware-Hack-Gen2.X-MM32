@@ -663,19 +663,19 @@
    "index": 104,
    "name": "halldelay",
    "kind": "num",
-   "meaning": "extra Hall + HW filter delay compensation, us (0..200; reuses holdidle word 104): linear sine advance with RPM; 0/65535 = 0"
+   "meaning": "extra Hall + HW filter delay compensation, us (0..200; reuses holdidle word 104): linear advance with RPM in Sine and Block; 0/65535 = 0"
   },
   {
    "index": 105,
    "name": "sineadv",
    "kind": "num",
-   "meaning": "static sine phase advance, 0.1 deg el (reuses holdidledelay word 105): 0/65535 = 0, 1..300 = +0.1..+30.0 deg, 1001..1300 = -0.1..-30.0 deg"
+   "meaning": "static phase advance, 0.1 deg el in Sine and Block (reuses holdidledelay word 105): 0/65535 = 0, 1..300 = +0.1..+30.0 deg, 1001..1300 = -0.1..-30.0 deg"
   },
   {
    "index": 106,
    "name": "advload",
    "kind": "num",
-   "meaning": "automatic load-dependent sine advance, 0.1 deg el per A of fitotal (reuses curpull word 106): 0/65535 = off, cap +25.0 deg"
+   "meaning": "automatic load-dependent advance, 0.1 deg el per A of fitotal in Sine and Block (reuses curpull word 106): 0/65535 = off, cap +25.0 deg"
   },
   {
    "index": 107,

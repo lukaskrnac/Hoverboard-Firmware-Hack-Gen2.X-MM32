@@ -242,7 +242,7 @@ void ADC1_COMP_IRQHandler(void){
 					busI[busWhich] = 0;
 				}else{
 					int32_t mid = (a+b)/2;
-					if(mid>=500&&mid<(int32_t)PWM_PERIOD-100){
+					if(mid>=700&&mid<(int32_t)PWM_PERIOD-100){
 						int32_t now = (int32_t)TIM1->CNT;
 						uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
 						if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){

@@ -15,13 +15,16 @@ uint16_t hallScore;      //hall fault score: HALL_TRIP and above = MISSING_ESTIM
 volatile int16_t hallAngleSample;  //rotor angle at this period's current sample (Angle has the output lead)
 volatile int32_t hallPosFine;      //position, 1/POS_FINE hall step (odometer and the angle in the sector)
 static uint16_t bndLo[8], bndHi[8];  //per hall state its edges (lower: entered with rising angle, upper)
+static uint16_t secW[8];             //per hall state its calibrated sector width (65536 per electrical turn)
+static uint8_t hallCal;              //1: all six HALL_ANG(1..6) calibrated
 static uint32_t pllTh, pllBnd;     //angle tracker: angle, the boundary of the last edge (2^32 per electrical turn)
 static int32_t pllW;               //its speed, angle per pwm period, signed
 static uint8_t pllOn;
 static uint32_t edgeMs;    //millis at the last hall edge: interval timing past the 65 ms of the us timer
-static volatile int16_t CWShift = 0;    //extra sine angle advance in the direction of motion (65536 = 360 deg el), tuning over SWD
-volatile int16_t sineAdvAng;            //static (SINE_ADV) + auto-load (ADV_LOAD) sine advance, 65536 = 360 deg el (bldc.c)
+static volatile int16_t CWShift = 0;    //extra angle advance in the direction of motion (65536 = 360 deg el), tuning over SWD
+volatile int16_t sineAdvAng;            //static (SINE_ADV) + auto-load (ADV_LOAD) advance, 65536 = 360 deg el (bldc.c)
 static volatile uint8_t irqRaw;         //hall state latched by HallEdgeIRQ
+static volatile uint8_t irqPrev = 1;    //previous hall state whose sector just completed (width secW[irqPrev])
 static volatile uint32_t irqIvl = 250000;    //us interval latched by HallEdgeIRQ
 static volatile int8_t irqDir = 1;      //direction (+1/-1) latched by HallEdgeIRQ
 static volatile uint32_t irqSeq;        //incremented by HallEdgeIRQ on every valid edge
@@ -30,6 +33,20 @@ static uint8_t hallIdx;
 /*------------------ Private functions ----------------*/
 void HALLModuleInit(HALLType *u);
 void HALLModuleCalc(HALLType *u);
+
+static inline uint8_t blockAngleActive(void){
+	return hallCal||cfgOrDefault(HALL_DELAY, 0)||sineAdvAng;
+}
+
+//Ideal 6-step block commutation step for calibrated electrical rotor angle (65536 = 360 deg el):
+//sector 0 = [-30..+30 deg] around 0 deg, 1 = 60, 2 = 120, 3 = 180, 4 = 240, 5 = 300 deg.
+static uint8_t blockStepForAngle(int16_t ang, int8_t cmddir){
+	static const uint8_t fwd[6] = { 5, 6, 1, 2, 3, 4 };    //CMDDIR == +1 (rising angle, -dir)
+	static const uint8_t rev[6] = { 2, 3, 4, 5, 6, 1 };    //CMDDIR == -1 (falling angle, +dir)
+	uint8_t sec = (uint8_t)(((uint32_t)(uint16_t)(ang+5461)*6u)>>16);
+	if(sec>=6) sec = 0;
+	return cmddir==1 ? fwd[sec] : rev[sec];
+}
 
 
 /****************************************************************
@@ -58,6 +75,8 @@ void HALLModuleInit(HALLType *u)
 	//edge, the centre in the middle. Unset: +-30 deg around the table above (the bench motor, within 1.5 deg)
 	uint8_t cal = 1;
 	for(i=1;i<=6;i++) if(HALL_ANG(i)==0||HALL_ANG(i)==0xFFFF) cal = 0;
+	hallCal = cal;
+	secW[0] = secW[7] = 10922;
 	for(i=1;i<=6;i++){
 		uint16_t c = centre[i-1], lo = (uint16_t)(c-5461), width = 10922;
 		if(cal){
@@ -72,6 +91,7 @@ void HALLModuleInit(HALLType *u)
 		u->CWAngleTab[i] = c;
 		bndLo[i] = lo;
 		bndHi[i] = (uint16_t)(lo+width);
+		secW[i] = width;
 	}
 
 	u->MoveDir = 1;
@@ -83,6 +103,7 @@ void HALLModuleInit(HALLType *u)
 	}
 	hallIdx = 0;
 	irqRaw = u->PreRaw;
+	irqPrev = u->PreRaw;
 	irqIvl = 250000;
 	irqDir = 1;
 	irqSeq = lastSeq = 0;
@@ -90,8 +111,8 @@ void HALLModuleInit(HALLType *u)
 }
 
 //TIM2/TIM3 CC1 Hall-edge interrupt (NVIC priority 0): fires on every filtered Hall transition (TI1F_ED).
-//In block mode this commutates immediately (zero polling latency up to 10000 rpm). In sine mode it captures
-//the exact hardware CCR1 interval and latches the edge for HALLModuleCalc() with zero cnt>thr race.
+//In uncalibrated zero-advance block mode this commutates immediately on the Hall edge; in sine or
+//calibrated/advanced block mode it captures exact hardware CCR1 timing for HALLModuleCalc() with zero race.
 void HallEdgeIRQ(void){
 	TIM_TypeDef* tim = halltimen ? TIM2 : TIM3;
 	uint32_t sr = tim->SR;
@@ -102,7 +123,7 @@ void HallEdgeIRQ(void){
 	uint8_t raw = hallpos(1);
 	if(!hall_to_pos[raw]) return;    //invalid 0 or 7 glitch; ADC ISR tracks persistent hall faults
 
-	if(COMMUTATION(DRIVEMODE)==COMMUT_BLOCK&&!blockbrake&&!regenShort){
+	if(COMMUTATION(DRIVEMODE)==COMMUT_BLOCK&&!blockbrake&&!regenShort&&!blockAngleActive()){
 		uint8_t run = HALL1.CMDDIR==1 ? raw : (uint8_t)(7-raw);
 		HALL1.RunHallValue = run;
 		uint8_t ns = hall_to_pos[run];
@@ -144,6 +165,7 @@ void HallEdgeIRQ(void){
 	if(realdir==1) iOdom++; else iOdom--;
 	HALL1.PreRaw = raw;
 
+	irqPrev = prev;
 	irqRaw = raw;
 	irqIvl = HALL1.HallTime[hallIdx];
 	irqDir = HALL1.MoveDir;
@@ -160,8 +182,9 @@ void HallEdgeIRQ(void){
 void HALLModuleCalc(HALLType *u){
 	TIM_TypeDef* tim = halltimen ? TIM2 : TIM3;
 	uint8_t com = COMMUTATION(DRIVEMODE)==COMMUT_BLOCK;
+	uint8_t useAng = !com||blockAngleActive();
 	uint32_t seq = 0, eIvl = 250000, cnt = 0, sum = 0;
-	uint8_t eRaw = 1, ovf = 0;
+	uint8_t eRaw = 1, ePrev = 1, ovf = 0;
 	int8_t eDir = 1;
 
 	//Atomic snapshot of the latest Hall edge latched by HallEdgeIRQ + hardware timer CNT
@@ -174,6 +197,7 @@ void HALLModuleCalc(HALLType *u){
 		}
 		seq = irqSeq;
 		eRaw = irqRaw;
+		ePrev = irqPrev;
 		eIvl = irqIvl;
 		eDir = irqDir;
 		cnt = tim->CNT;
@@ -199,23 +223,24 @@ void HALLModuleCalc(HALLType *u){
 		}
 	}
 
-	if(!com){
+	if(useAng){
 		uint32_t per = (CTRL_ARR+18)/36;    //control period, us
 		if(per<1) per = 1;
 		if(edge&&eIvl>=65535){
-			//no speed known (below ~10 rpm, after a reversal): middle of the sector
+			//no speed known (below ~10 rpm, after a reversal): middle of the calibrated sector
 			u->Angle = (int16_t)u->CWAngleTab[hall_to_pos[eRaw] ? eRaw : (hall_to_pos[raw] ? raw : 1)];
 			u->IncAngleMax = 0;
 			hallAngleSure = 0;
 			pllOn = 0;
 		}else if(edge){
 			//alpha-beta PLL locked to hardware-captured Hall edges (HallEdgeIRQ):
-			//tim->CNT counts exact us from the filtered edge (HALL_FILTER_US after physical edge)
+			//uses exact calibrated sector width secW[ePrev] so unequal 60-deg Hall sectors do not jitter wMeas
 			int32_t s = eDir;
 			uint32_t ivl = eIvl<40 ? 40 : eIvl;
 			uint32_t since = cnt+HALL_FILTER_US;
 			if(since>ivl) since = ivl;
-			uint32_t k = CTRL_ARR*16384/54;    //65536*2*ARR/72/6 / interval: per period, 65536 per turn
+			uint32_t w = secW[hall_to_pos[ePrev] ? ePrev : 1];
+			uint32_t k = (w*CTRL_ARR+18u)/36u;    //w * per_us (65536/turn) / ivl = angle per control period
 			uint32_t q = k/ivl, r = k%ivl;
 			int32_t wMeas = s*(int32_t)((q<<16)+(((r<<8)/ivl)<<8));
 			uint32_t bnd = (uint32_t)(s>0 ? bndLo[eRaw] : bndHi[eRaw])<<16;
@@ -233,7 +258,7 @@ void HALLModuleCalc(HALLType *u){
 			pllBnd = bnd;
 			hallAngleSure = 1;
 		}else if(millis-lastcommutate>250||(millis-edgeMs)*1000>2*eIvl+5000){
-			//standing or abrupt stop: middle of the sector
+			//standing or abrupt stop: middle of the calibrated sector
 			if(hall_to_pos[raw]) u->Angle = (int16_t)u->CWAngleTab[raw];
 			u->IncAngleMax = 0;
 			hallAngleSure = 0;
@@ -243,13 +268,18 @@ void HALLModuleCalc(HALLType *u){
 			int32_t travel = (int32_t)(next-pllBnd), aw = pllW<0 ? -pllW : pllW;
 			if(u->MoveDir<0) travel = -travel;
 			if(travel<=(13653<<16)+aw) pllTh = next; else hallAngleSure = 0;
+		}else if(hall_to_pos[raw]){
+			//crawling / before PLL lock: always track current calibrated sector centre
+			u->Angle = (int16_t)u->CWAngleTab[raw];
 		}
 		if(pllOn){
-			//PWM output lead (with CCR preload) + configurable HALL_DELAY (us) + static/auto-load advance
+			//Output lead: sine uses preloaded CCR (1.25 periods @ pwmDiv=1); block switches immediately via COM
+			//(0.5 period centred), plus configurable HALL_DELAY (us) + static/auto-load advance (SINE_ADV/ADV_LOAD)
 			int32_t aw = pllW<0 ? -pllW : pllW;
 			int32_t dUs = cfgOrDefault(HALL_DELAY, 0);
 			if(dUs>200) dUs = 200;
-			int32_t lead = pllW/16*(24-4/pwmDiv)+(pllW/(int32_t)per)*dUs;
+			int32_t baseLead = com ? (pllW/2) : (pllW/16*(24-4/pwmDiv));
+			int32_t lead = baseLead+(pllW/(int32_t)per)*dUs;
 			u->IncAngle = (int16_t)(aw>>16);
 			u->Angle = (int16_t)((pllTh+(uint32_t)lead)>>16)+(int16_t)(u->MoveDir*(CWShift+sineAdvAng));
 			hallAngleSample = (int16_t)((pllTh-(uint32_t)(pllW/8))>>16);
@@ -258,19 +288,28 @@ void HALLModuleCalc(HALLType *u){
 		}
 	}
 
-	//Block commutation fallback: handles direction changes or mode switches between Hall edges
+	//Block commutation: calibrated/advanced angle-driven when hallang1..6 or delay/advance is set;
+	//otherwise raw fallback for direction changes / mode switches between Hall edges.
 	if(com&&!blockbrake&&!regenShort){
-		__disable_irq();
-		uint8_t cur = hallpos(1);
-		if(hall_to_pos[cur]){
-			uint8_t run = u->CMDDIR==1 ? cur : (uint8_t)(7-cur);
-			u->RunHallValue = run;
-			if(hall_to_pos[run]!=step){
-				step = hall_to_pos[run];
+		if(useAng){
+			uint8_t ns = blockStepForAngle(u->Angle, u->CMDDIR);
+			if(ns!=step){
+				step = ns;
 				commutate();
 			}
+		}else{
+			__disable_irq();
+			uint8_t cur = hallpos(1);
+			if(hall_to_pos[cur]){
+				uint8_t run = u->CMDDIR==1 ? cur : (uint8_t)(7-cur);
+				u->RunHallValue = run;
+				if(hall_to_pos[run]!=step){
+					step = hall_to_pos[run];
+					commutate();
+				}
+			}
+			__enable_irq();
 		}
-		__enable_irq();
 	}
 
 	if(millis-lastcommutate>250){
