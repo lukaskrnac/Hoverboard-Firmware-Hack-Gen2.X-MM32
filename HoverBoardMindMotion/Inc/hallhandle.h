@@ -34,7 +34,7 @@ extern uint16_t hallScore;    //hall fault score (hallhandle.c); HALL_TRIP and a
 #define HALL_TRIP 256
 
 extern void HALLModuleInit(HALLType *u);
-extern void HALLModuleCalc(HALLType *u);
+extern uint8_t HALLModuleCalc(HALLType *u);
 extern void HallEdgeIRQ(void);    //TIM2/TIM3 CC1 Hall-edge interrupt handler
 extern void HallSlowUpdate(void);    //2 ms main loop: updates realspeed and fastspeed outside ADC ISR
 extern void HallSetAdvance(int16_t advAng, int32_t delayUs);    //2 ms main loop: updates advance + delay factor

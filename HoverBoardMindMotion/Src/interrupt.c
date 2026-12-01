@@ -174,13 +174,39 @@ __attribute__((optimize("O2"))) void ADC1_COMP_IRQHandler(void){
 		}else{
 			static uint8_t obsCnt;
 			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=3800 ? 3 : (CTRL_ARR<=5200 ? 2 : 1));    //~4 kHz
-			uint8_t slow = 0;
-			//Stagger slow work (vbat/itotal/avg/CC4) away from Hall-edge ticks so worst-case paths never stack
-			if(obsCnt<obsDiv) obsCnt++;
-			if(obsCnt>=obsDiv&&!HallEdgePending()){ obsCnt = 0; slow = 1; }
 			uint8_t sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
+			if(TIM1->SR&TIM_SR_BI){
+				TIM1->SR = ~TIM_SR_BI;
+				hwOcHold = HWOC_HOLD;
+				if((hwOcScore += HWOC_HIT)>=10*HWOC_HIT){ hwOcFault = 1; hwOcScore = 0; }
+			}else if(hwOcHold) hwOcHold--;
+			if(hwOcScore) hwOcScore--;
+			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold));
+			HALL1.CMDDIR = -dir;
+			//Run Hall PLL + SVPWM first at a constant offset from CNT=0 (zero sampling jitter for PLL)
+			uint8_t edge = HALLModuleCalc(&HALL1);
+			uint8_t rs = RegenShort(realspeed&&BAT_SET(BAT_FULL)&&vbat*10>(int32_t)BAT_FULL+500);
+			if(sine&&!rs){
+				int32_t q = -pwm, adv = 0;
+				int32_t fw = cfgOrDefault(FW_ADVANCE, 0);
+				if(fw>90) fw = 90;
+				if(q>32000){ adv = fw ? (q-32000)*fw*182/8000 : 0; q = 32000; if(adv>fw*182) adv = fw*182; }
+				else if(q<-32000){ adv = fw ? (q+32000)*fw*182/8000 : 0; q = -32000; if(adv<-fw*182) adv = -fw*182; }
+				ipark1.Ds = 0;
+				ipark1.Qs = (q*derate)>>10;
+				ipark1.Theta = (int16_t)(HALL1.Angle+adv);
+				IPARK_MACRO1(&ipark1);
+				pwm_gen.Mode = SEVENMODE;
+				pwm_gen.Alpha = ipark1.Alpha;
+				pwm_gen.Beta  = ipark1.Beta;
+				PWM_GEN_calc(&pwm_gen);
+				Update_PWM(&pwm_gen);
+			}
+			//Slow telemetry/averaging/CC4 runs AFTER Update_PWM and strictly never on a Hall-edge tick
 			uint8_t busv = sine&&itotalMask&&(TIM1->BDTR&TIM_BDTR_MOEN);
-			if(slow){
+			if(obsCnt<obsDiv) obsCnt++;
+			if(obsCnt>=obsDiv&&!edge){
+				obsCnt = 0;
 				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
 				if(!f) f = vr;
 				else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
@@ -205,54 +231,30 @@ __attribute__((optimize("O2"))) void ADC1_COMP_IRQHandler(void){
 				avgvbat();
 				avgItotal();
 				overcurrent = SOFT_ILIMIT&&fitotal>(int32_t)SOFT_ILIMIT*100;
-			}else if(!busv){
-				busI[0] = busI[1] = 0;
-			}
-			if(TIM1->SR&TIM_SR_BI){
-				TIM1->SR = ~TIM_SR_BI;
-				hwOcHold = HWOC_HOLD;
-				if((hwOcScore += HWOC_HIT)>=10*HWOC_HIT){ hwOcFault = 1; hwOcScore = 0; }
-			}else if(hwOcHold) hwOcHold--;
-			if(hwOcScore) hwOcScore--;
-			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold));
-			HALL1.CMDDIR = -dir;
-			HALLModuleCalc(&HALL1);
-			uint8_t rs = RegenShort(realspeed&&BAT_SET(BAT_FULL)&&vbat*10>(int32_t)BAT_FULL+500);
-			if(sine&&!rs){
-				int32_t q = -pwm, adv = 0;
-				int32_t fw = cfgOrDefault(FW_ADVANCE, 0);
-				if(fw>90) fw = 90;
-				if(q>32000){ adv = fw ? (q-32000)*fw*182/8000 : 0; q = 32000; if(adv>fw*182) adv = fw*182; }
-				else if(q<-32000){ adv = fw ? (q+32000)*fw*182/8000 : 0; q = -32000; if(adv<-fw*182) adv = -fw*182; }
-				ipark1.Ds = 0;
-				ipark1.Qs = (q*derate)>>10;
-				ipark1.Theta = (int16_t)(HALL1.Angle+adv);
-				IPARK_MACRO1(&ipark1);
-				pwm_gen.Mode = SEVENMODE;
-				pwm_gen.Alpha = ipark1.Alpha;
-				pwm_gen.Beta  = ipark1.Beta;
-				PWM_GEN_calc(&pwm_gen);
-				Update_PWM(&pwm_gen);
-			}
-			if(busv&&slow){
-				busWhich ^= 1;
-				int32_t a = cc[busWhich], b = cc[busWhich+1];
-				if(b-a<BUS_MINW){
-					busI[busWhich] = 0;
-				}else{
-					int32_t mid = (a+b)>>1;
-					if(mid>=700&&mid<(int32_t)PWM_PERIOD-100){
-						int32_t now = (int32_t)TIM1->CNT;
-						uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
-						if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){
-							ADC1->ADCHS = itotalMask;
-							TIM1->CCR4 = (uint16_t)mid;
-							busT = millis;
-							busPending = 1;
-							adcTrigger(ADC_CR_TIM1_CC4);
+				if(busv){
+					busWhich ^= 1;
+					int32_t a = cc[busWhich], b = cc[busWhich+1];
+					if(b-a<BUS_MINW){
+						busI[busWhich] = 0;
+					}else{
+						int32_t mid = (a+b)>>1;
+						if(mid>=700&&mid<(int32_t)PWM_PERIOD-100){
+							__disable_irq();
+							int32_t now = (int32_t)TIM1->CNT;
+							uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
+							if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){
+								ADC1->ADCHS = itotalMask;
+								TIM1->CCR4 = (uint16_t)mid;
+								busT = millis;
+								busPending = 1;
+								adcTrigger(ADC_CR_TIM1_CC4);
+							}
+							__enable_irq();
 						}
 					}
 				}
+			}else if(!busv){
+				busI[0] = busI[1] = 0;
 			}
 		}
 		ADC1->ADSTA = ADC_SR_ADIF;

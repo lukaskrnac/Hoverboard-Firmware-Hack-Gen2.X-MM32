@@ -46,7 +46,7 @@ static uint32_t lastSeq;
 static uint8_t hallIdx;
 /*------------------ Private functions ----------------*/
 void HALLModuleInit(HALLType *u);
-void HALLModuleCalc(HALLType *u);
+uint8_t HALLModuleCalc(HALLType *u);
 
 static void hallPinCache(uint16_t io, volatile u32** idr, uint32_t* mask){
 	static GPIO_TypeDef* const hp[4] = { GPIOA, GPIOB, GPIOC, GPIOD };
@@ -107,7 +107,12 @@ void HALLModuleInit(HALLType *u)
 	ctrlPerUs = (CTRL_ARR+18u)/36u;
 	if(ctrlPerUs<1u) ctrlPerUs = 1u;
 	invPerQ16 = (65536u+ctrlPerUs/2u)/ctrlPerUs;
+#ifdef NO_FOC
+	//HALLModuleCalc runs first in ADC ISR (~9 us after CNT=0): PWM center is 1.5*T - 9us (~1.39*T @ 12 kHz)
+	sineLeadMul = 24-2/(int32_t)pwmDiv;
+#else
 	sineLeadMul = 24-4/(int32_t)pwmDiv;
+#endif
 	{
 		uint32_t w = (WINDINGS>=2&&WINDINGS<=200) ? WINDINGS : 30u;
 		speedX = 120000000u/w;
@@ -288,7 +293,7 @@ __attribute__((optimize("O2"))) void HallEdgeIRQ(void){
 	Output：none
 ****************************************************************/
 
-__attribute__((optimize("O2"))) void HALLModuleCalc(HALLType *u){
+__attribute__((optimize("O2"))) uint8_t HALLModuleCalc(HALLType *u){
 	TIM_TypeDef* tim = halltimen ? TIM2 : TIM3;
 	uint8_t com = COMMUTATION(DRIVEMODE)==COMMUT_BLOCK;
 	uint8_t useAng = !com||blockAngleActive();
@@ -429,5 +434,6 @@ __attribute__((optimize("O2"))) void HALLModuleCalc(HALLType *u){
 	if(focHold) pf = focHoldPos;
 	else if(pllOn&&hallAngleSure&&!com) pf -= ((int32_t)(int16_t)(hallAngleSample-(int16_t)u->CWAngleTab[u->PreRaw])*96)>>16;
 	hallPosFine = pf;
+	return edge;
 }
 
