@@ -59,6 +59,9 @@ extern uint32_t adcRest;    //initialize.c adc_Init()
 static volatile uint8_t busPending, busWhich;
 #ifdef NO_FOC
 static uint32_t itotalMask, adcScanMask;
+volatile uint16_t diagIsrUs10;
+volatile uint32_t diagBusTo;
+static volatile uint32_t diagIsrPeakTicks;
 #else
 static uint16_t busLead;
 #endif
@@ -89,11 +92,20 @@ void BusSampleCheck(void){
 	if(busPending&&millis-busT>2){
 		busPending = 0;
 #ifdef NO_FOC
+		diagBusTo++;
 		if(adcScanMask) ADC1->ADCHS = adcScanMask;
 #endif
 		adcTrigger(ADC_CR_T1_TRIG);
 	}
 }
+#ifdef NO_FOC
+void DiagTick1s(void){
+	uint32_t pk = diagIsrPeakTicks;
+	diagIsrPeakTicks = 0;
+	uint32_t u10 = pk*10u/72u;    //72 MHz -> 0.1 us
+	diagIsrUs10 = (uint16_t)(u10>65535u ? 65535u : u10);
+}
+#endif
 
 
 //commutation interrupt
@@ -106,6 +118,9 @@ void TIM2_IRQHandler(void){ HallEdgeIRQ(); }
 void TIM3_IRQHandler(void){ HallEdgeIRQ(); }
 
 void ADC1_COMP_IRQHandler(void){
+#ifdef NO_FOC
+	uint32_t isrT0 = SysTick->VAL;
+#endif
 	if(ADC_GetFlagStatus(ADC1, ADC_IT_AWD) != RESET) {
     ADC_ClearFlag(ADC1, ADC_IT_AWD);
 		//In sine mode the TRGO sample sits in the zero vector (all low sides on), where the shunt sees only
@@ -334,4 +349,11 @@ void ADC1_COMP_IRQHandler(void){
 		}
 		ADC_ClearITPendingBit(ADC1, ADC_IT_EOC);
 	}
+#ifdef NO_FOC
+	{
+		uint32_t isrT1 = SysTick->VAL;
+		uint32_t dt = isrT0>=isrT1 ? (isrT0-isrT1) : (isrT0+(SysTick->LOAD+1u)-isrT1);
+		if(dt>diagIsrPeakTicks) diagIsrPeakTicks = dt;
+	}
+#endif
 }

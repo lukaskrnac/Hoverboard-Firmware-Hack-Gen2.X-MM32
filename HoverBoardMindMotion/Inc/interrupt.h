@@ -15,5 +15,10 @@ void TIM3_IRQHandler(void);
 void ADC1_COMP_IRQHandler(void);
 int32_t McuTemp(void);    //MCU internal temperature sensor, 0.1 C
 void BusSampleCheck(void);    //SysTick: restores the adc trigger if a sine bus current sample never came
+#ifdef NO_FOC
+extern volatile uint16_t diagIsrUs10;    //peak ADC ISR duration over last 1 s, 0.1 us
+extern volatile uint32_t diagBusTo;      //BusSampleCheck (CC4) timeout count
+void DiagTick1s(void);
+#endif
 
 #endif

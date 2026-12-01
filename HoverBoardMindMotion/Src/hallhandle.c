@@ -28,6 +28,10 @@ static volatile uint8_t irqPrev = 1;    //previous hall state whose sector just 
 static volatile uint32_t irqIvl = 250000;    //us interval latched by HallEdgeIRQ
 static volatile int8_t irqDir = 1;      //direction (+1/-1) latched by HallEdgeIRQ
 static volatile uint32_t irqSeq;        //incremented by HallEdgeIRQ on every valid edge
+#ifdef NO_FOC
+volatile uint32_t diagHallGlitch;
+volatile uint32_t diagPllSnap;
+#endif
 static uint32_t lastSeq;
 static uint8_t hallIdx;
 /*------------------ Private functions ----------------*/
@@ -121,7 +125,12 @@ void HallEdgeIRQ(void){
 	if(!(sr&TIM_SR_CC1I)) return;
 
 	uint8_t raw = hallpos(1);
-	if(!hall_to_pos[raw]) return;    //invalid 0 or 7 glitch; ADC ISR tracks persistent hall faults
+	if(!hall_to_pos[raw]){
+#ifdef NO_FOC
+		diagHallGlitch++;
+#endif
+		return;    //invalid 0 or 7 glitch; ADC ISR tracks persistent hall faults
+	}
 
 	if(COMMUTATION(DRIVEMODE)==COMMUT_BLOCK&&!blockbrake&&!regenShort&&!blockAngleActive()){
 		uint8_t run = HALL1.CMDDIR==1 ? raw : (uint8_t)(7-raw);
@@ -134,9 +143,17 @@ void HallEdgeIRQ(void){
 	}
 
 	uint8_t prev = HALL1.PreRaw;
-	if(raw==prev||!hall_to_pos[prev]) return;
+	if(raw==prev||!hall_to_pos[prev]){
+#ifdef NO_FOC
+		diagHallGlitch++;
+#endif
+		return;
+	}
 	uint8_t d = (uint8_t)((hall_to_pos[raw]+6-hall_to_pos[prev])%6);
 	if(d!=1&&d!=5){
+#ifdef NO_FOC
+		diagHallGlitch++;
+#endif
 		//Non-adjacent jump (missed/double transition): resync PreRaw cleanly
 		HALL1.PreRaw = raw;
 		return;
@@ -147,7 +164,14 @@ void HallEdgeIRQ(void){
 		uint32_t ms = millis-edgeMs;
 		ivl = ms<250 ? ms*1000 : 250000;
 	}else{
-		ivl = cap<40 ? HALL1.HallTime[hallIdx] : cap;    //<40 us cannot be real (10000 rpm = 143 us)
+		if(cap<40){
+#ifdef NO_FOC
+			diagHallGlitch++;
+#endif
+			ivl = HALL1.HallTime[hallIdx];    //<40 us cannot be real (10000 rpm = 143 us)
+		}else{
+			ivl = cap;
+		}
 	}
 
 	uint8_t reversal = (d==1)!=(realdir==0);
@@ -248,6 +272,9 @@ void HALLModuleCalc(HALLType *u){
 			uint32_t pred = pllTh+(uint32_t)pllW;
 			int32_t e = (int32_t)(meas-pred);
 			if(!pllOn||(pllW>0)!=(s>0)||e>(2731<<16)||e<-(2731<<16)){
+#ifdef NO_FOC
+				if(pllOn&&(pllW>0)==(s>0)) diagPllSnap++;
+#endif
 				pllTh = meas; pllW = wMeas; pllOn = 1;
 			}else{
 				int32_t n = (int32_t)(ivl/per);

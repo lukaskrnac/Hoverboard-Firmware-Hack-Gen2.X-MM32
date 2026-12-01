@@ -90,6 +90,11 @@ volatile int16_t derate=1024;
 void ClearErrors(void){
 	axisDisarm = 0;
 	FocClearTrip();
+#ifdef NO_FOC
+	diagHallGlitch = 0;
+	diagPllSnap = 0;
+	diagBusTo = 0;
+#endif
 	if(!(BAT_SET(BAT_EMPTY)&&vbat*10<BAT_EMPTY)){ lowbatperm = 0; lowbatcount = 0; }
 }
 
@@ -210,6 +215,8 @@ void speedupdate(void){
 			}
 			if(deg10>450) deg10 = 450; else if(deg10<-300) deg10 = -300;
 			sineAdvAng = (int16_t)(deg10*182/10);    //65536/360 = 182.04 per deg
+			static uint32_t diagT;
+			if(millis-diagT>=1000){ diagT = millis; DiagTick1s(); }
 		}
 #endif
 		if(hwOcFault){ hwOcFault = 0; trip |= ERR_DRV_FAULT; }    //repeated breaks of the break input (interrupt.c)

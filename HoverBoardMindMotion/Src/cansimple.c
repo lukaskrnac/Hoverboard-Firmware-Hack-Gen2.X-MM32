@@ -73,7 +73,9 @@ enum{
 };
 
 static int32_t posOffset;    //odometer at position 0 (Set_Absolute_Position), hall steps
+#ifndef NO_FOC
 static float posTurns(void){ return (float)(hallPosFine-posOffset*POS_FINE)/((float)StepsPerTurn()*POS_FINE); }
+#endif
 static uint8_t odriveParam(uint16_t ep, uint8_t write, float f, float* val);
 static void setInputMode(uint32_t m){ if(InputModeSupported(m)) INPUT_MODE = (uint16_t)m; }
 
@@ -171,19 +173,34 @@ static uint8_t getMsg(uint8_t cmd, uint8_t* d){
 			wrU32(d, axisErrors); wrU32(d+4, axisDisarm);
 			return 8;
 		case CMD_GET_ENCODER_ESTIMATES:
+#ifdef NO_FOC
+			//DIAG: integer = PLL >15 deg snap count, 3 decimals = CC4 BusSampleCheck timeout count
+			wrF(d, (float)diagPllSnap+(float)(diagBusTo>999u ? 999u : diagBusTo)*0.001f);
+#else
 			wrF(d, posTurns());
+#endif
 			wrF(d+4, (float)realspeed/60.0f);
 			return 8;
 		case CMD_GET_IQ:{
 			float set = __builtin_nanf(""), meas = __builtin_nanf("");
 			if(COMMUTATION(DRIVEMODE)==COMMUT_FOC) set = (float)FocIqSetpoint()/1000.0f;
 			else if(CONTROL(DRIVEMODE)==CTRL_TORQUE) set = (float)speed/100.0f;
+#ifdef NO_FOC
+			//DIAG: HallEdgeIRQ anomalous capture count (0/7, raw==prev, non-adjacent jump, <40 us)
+			meas = (float)diagHallGlitch;
+#else
 			if(FocSensing()) meas = (float)focIqF/1000.0f;    //FOC, and sine on phase current pins
+#endif
 			wrF(d, set); wrF(d+4, meas);
 			return 8;
 		}
 		case CMD_GET_TEMPERATURE:    //fet: the MCU's internal sensor (the boards have no thermistor), motor: none
+#ifdef NO_FOC
+			//DIAG: peak ADC ISR duration over last 1 s in us (0.1 us resolution)
+			wrF(d, (float)diagIsrUs10/10.0f);
+#else
 			wrF(d, (float)McuTemp()/10.0f);
+#endif
 			wrF(d+4, __builtin_nanf(""));
 			return 8;
 		case CMD_GET_BUS_VOLTAGE_CURRENT:

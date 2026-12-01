@@ -37,6 +37,10 @@ extern void HALLModuleInit(HALLType *u);
 extern void HALLModuleCalc(HALLType *u);
 extern void HallEdgeIRQ(void);    //TIM2/TIM3 CC1 Hall-edge interrupt handler
 extern volatile int16_t sineAdvAng;    //static + auto-load sine advance, 65536 = 360 deg el (speedupdate)
+#ifdef NO_FOC
+extern volatile uint32_t diagHallGlitch;    //HallEdgeIRQ anomalous capture count (0/7, raw==prev, jump, <40 us)
+extern volatile uint32_t diagPllSnap;       //PLL >15 deg hard-snap count while locked
+#endif
 extern volatile int32_t hallPosFine;    //position, 1/POS_FINE hall step (bldc.h)
 extern volatile int16_t hallAngleSample;    //rotor angle at this period's current sample
 #define HALL_FILTER_US 14    //hall timer input filter delay (initialize.c)
