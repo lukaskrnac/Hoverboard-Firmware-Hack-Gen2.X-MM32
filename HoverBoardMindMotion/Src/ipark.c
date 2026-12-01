@@ -16,7 +16,7 @@ void IPARK_MACRO1(IPARK_T *u1);
 	Input：*u1--- Structure PARK_T
 	Output：none
 **************************************/
-void IPARK_MACRO1(IPARK_T *u1)
+__attribute__((optimize("O2"))) void IPARK_MACRO1(IPARK_T *u1)
 {
 	Trig_Components Local_Vector_Components;
 

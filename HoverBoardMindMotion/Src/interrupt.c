@@ -59,6 +59,7 @@ extern uint32_t adcRest;    //initialize.c adc_Init()
 static volatile uint8_t busPending, busWhich;
 #ifdef NO_FOC
 static uint32_t itotalMask, adcScanMask;
+static volatile u32 *vbatAdcReg, *itotalAdcReg;
 volatile uint16_t diagIsrUs10;
 volatile uint32_t diagBusTo;
 static volatile uint32_t diagIsrPeakTicks;
@@ -79,7 +80,7 @@ static void sort3(int32_t* v){    //ascending
 	if(v[1]>v[2]){ t = v[1]; v[1] = v[2]; v[2] = t; }
 	if(v[0]>v[1]){ t = v[0]; v[0] = v[1]; v[1] = t; }
 }
-static void adcTrigger(uint32_t src){ ADC1->ADCR = (ADC1->ADCR&~ADC_CR_TRGSEL)|src; }
+static inline void adcTrigger(uint32_t src){ ADC1->ADCR = (ADC1->ADCR&~ADC_CR_TRGSEL)|src; }
 //MCU temperature, 0.1 C (DS_MM32SPIN05 table 39 note 5: 25 + (value * VDDA - offset * 3300) / (4096 * 4.801 mV/C),
 //offset per chip at 0x1FFFF7F6). The 0.6 us sample is enough here: 7.5..239.5 cycles read alike (43.2..43.4 C).
 int32_t McuTemp(void){
@@ -117,19 +118,154 @@ void TIM1_BRK_UP_TRG_COM_IRQHandler(void){
 void TIM2_IRQHandler(void){ HallEdgeIRQ(); }
 void TIM3_IRQHandler(void){ HallEdgeIRQ(); }
 
-void ADC1_COMP_IRQHandler(void){
+__attribute__((optimize("O2"))) void ADC1_COMP_IRQHandler(void){
 #ifdef NO_FOC
 	uint32_t isrT0 = SysTick->VAL;
-#endif
+	uint32_t adsta = ADC1->ADSTA;
+	if(adsta&ADC_SR_ADWIF){
+		ADC1->ADSTA = ADC_SR_ADWIF;
+		if(busPending||COMMUTATION(DRIVEMODE)==COMMUT_BLOCK){
+			TIM1->EGR = TIM_EventSource_Break;
+			gatesOutput(0);
+			TIM1->SR = ~TIM_SR_BI;
+			hwOcHold = HWOC_HOLD+1;
+		}
+	}
+	if(adsta&ADC_SR_ADIF){
+		if(busPending){    //single-channel CC4 sample inside an active vector
+			ADC1->ADCHS = adcScanMask;
+			adcTrigger(ADC_CR_T1_TRIG);
+			busPending = 0;
+			busI[busWhich] = itotalAdcReg ? shuntCurrent((int32_t)(*itotalAdcReg&0xFFF)) : 0;
+			ADC1->ADSTA = ADC_SR_ADIF;
+			return;
+		}
+		int32_t cc[3] = { (int32_t)TIM1->CCR1, (int32_t)TIM1->CCR2, (int32_t)TIM1->CCR3 };
+		if(poweron<=127){
+			int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
+			if(!f||poweron<127) f = f ? f+(vr-f)/4 : vr;
+			else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
+			vrefint = (uint16_t)f;
+		}
+		if(poweron<127){
+			itotaloffset += analogRead(ITOTALPIN);
+			poweron++;
+		}else if(poweron==127){
+			itotaloffset = itotaloffset>>7;
+			adcScanMask = ADC1->ADCHS;
+			for(uint8_t i=0;i<ADCCOUNT;i++){
+				if(adcs[i].channel<=ADC_Channel_9){
+					if(adcs[i].io==VBATPIN) vbatAdcReg = &ADC1->ADDR0+adcs[i].channel;
+					if(adcs[i].io==ITOTALPIN){
+						itotalAdcReg = &ADC1->ADDR0+adcs[i].channel;
+						itotalMask = 1u<<adcs[i].channel;
+						if(AWDG){
+							ADC_AnalogWatchdogCmd(ADC1, ENABLE);
+							ADC_AnalogWatchdogThresholdsConfig(ADC1, (uint16_t)(AWDG+itotaloffset), 0);
+							ADC_AnalogWatchdogSingleChannelConfig(ADC1, adcs[i].channel);
+							ADC_ITConfig(ADC1, ADC_IT_AWD, ENABLE);
+						}
+					}
+				}
+			}
+			TIM1->SR = ~TIM_SR_BI;
+			gatesoff = 1;
+			poweron++;
+		}else{
+			static uint8_t obsCnt;
+			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=3800 ? 3 : (CTRL_ARR<=5200 ? 2 : 1));    //~4 kHz
+			uint8_t slow = 0;
+			//Stagger slow work (vbat/itotal/avg/CC4) away from Hall-edge ticks so worst-case paths never stack
+			if(obsCnt<obsDiv) obsCnt++;
+			if(obsCnt>=obsDiv&&!HallEdgePending()){ obsCnt = 0; slow = 1; }
+			uint8_t sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
+			uint8_t busv = sine&&itotalMask&&(TIM1->BDTR&TIM_BDTR_MOEN);
+			if(slow){
+				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
+				if(!f) f = vr;
+				else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
+				vrefint = (uint16_t)f;
+				if(vrefint&&vbatAdcReg){
+					uint32_t vg = VBAT_GAIN, vd = VBAT_DIVIDER, a = *vbatAdcReg&0xFFF;
+					if(vd>4368) vd = 4368;
+					int32_t vb = (int32_t)(vg&&vg!=0xFFFF ? vg*a/25u*3u/vrefint : vd*a*120u/vrefint);
+					static uint8_t vbHeld;
+					if(vbat>0&&(vb>vbat+vbat/12||vb<vbat-vbat/12)&&vbHeld<3) vbHeld++;
+					else{ vbat = vb; vbHeld = 0; }
+				}
+				if(!sine&&vrefint&&itotalAdcReg){
+					itotal = blockbrake ? 0 : shuntCurrent((int32_t)(*itotalAdcReg&0xFFF));
+				}else if(busv){
+					sort3(cc);
+					itotal = ((cc[1]-cc[0])*busI[0]+(cc[2]-cc[1])*busI[1])/(int32_t)PWM_PERIOD;
+				}else{
+					busI[0] = busI[1] = 0;
+					if(sine) itotal = 0;
+				}
+				avgvbat();
+				avgItotal();
+				overcurrent = SOFT_ILIMIT&&fitotal>(int32_t)SOFT_ILIMIT*100;
+			}else if(!busv){
+				busI[0] = busI[1] = 0;
+			}
+			if(TIM1->SR&TIM_SR_BI){
+				TIM1->SR = ~TIM_SR_BI;
+				hwOcHold = HWOC_HOLD;
+				if((hwOcScore += HWOC_HIT)>=10*HWOC_HIT){ hwOcFault = 1; hwOcScore = 0; }
+			}else if(hwOcHold) hwOcHold--;
+			if(hwOcScore) hwOcScore--;
+			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold));
+			HALL1.CMDDIR = -dir;
+			HALLModuleCalc(&HALL1);
+			uint8_t rs = RegenShort(realspeed&&BAT_SET(BAT_FULL)&&vbat*10>(int32_t)BAT_FULL+500);
+			if(sine&&!rs){
+				int32_t q = -pwm, adv = 0;
+				int32_t fw = cfgOrDefault(FW_ADVANCE, 0);
+				if(fw>90) fw = 90;
+				if(q>32000){ adv = fw ? (q-32000)*fw*182/8000 : 0; q = 32000; if(adv>fw*182) adv = fw*182; }
+				else if(q<-32000){ adv = fw ? (q+32000)*fw*182/8000 : 0; q = -32000; if(adv<-fw*182) adv = -fw*182; }
+				ipark1.Ds = 0;
+				ipark1.Qs = (q*derate)>>10;
+				ipark1.Theta = (int16_t)(HALL1.Angle+adv);
+				IPARK_MACRO1(&ipark1);
+				pwm_gen.Mode = SEVENMODE;
+				pwm_gen.Alpha = ipark1.Alpha;
+				pwm_gen.Beta  = ipark1.Beta;
+				PWM_GEN_calc(&pwm_gen);
+				Update_PWM(&pwm_gen);
+			}
+			if(busv&&slow){
+				busWhich ^= 1;
+				int32_t a = cc[busWhich], b = cc[busWhich+1];
+				if(b-a<BUS_MINW){
+					busI[busWhich] = 0;
+				}else{
+					int32_t mid = (a+b)>>1;
+					if(mid>=700&&mid<(int32_t)PWM_PERIOD-100){
+						int32_t now = (int32_t)TIM1->CNT;
+						uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
+						if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){
+							ADC1->ADCHS = itotalMask;
+							TIM1->CCR4 = (uint16_t)mid;
+							busT = millis;
+							busPending = 1;
+							adcTrigger(ADC_CR_TIM1_CC4);
+						}
+					}
+				}
+			}
+		}
+		ADC1->ADSTA = ADC_SR_ADIF;
+	}
+	{
+		uint32_t isrT1 = SysTick->VAL;
+		uint32_t dt = isrT0>=isrT1 ? (isrT0-isrT1) : (isrT0+(SysTick->LOAD+1u)-isrT1);
+		if(dt>diagIsrPeakTicks) diagIsrPeakTicks = dt;
+	}
+#else
 	if(ADC_GetFlagStatus(ADC1, ADC_IT_AWD) != RESET) {
     ADC_ClearFlag(ADC1, ADC_IT_AWD);
-		//In sine mode the TRGO sample sits in the zero vector (all low sides on), where the shunt sees only
-		//switching noise; only active-vector CC4 samples (busPending) or block-mode samples trip AWDG.
-#ifdef NO_FOC
-		if(busPending||COMMUTATION(DRIVEMODE)==COMMUT_BLOCK){
-#else
 		if(busPending||!(COMMUTATION(DRIVEMODE)!=COMMUT_BLOCK&&FocAvailable())){
-#endif
 			TIM_GenerateEvent(TIM1, TIM_EventSource_Break);
 			gatesOutput(0);    //AOE off too: the gates stay off until the control step (HWOC_HOLD) arms them
 			TIM1->SR = ~TIM_SR_BI;    //no hit (only the break input counts)
@@ -138,11 +274,7 @@ void ADC1_COMP_IRQHandler(void){
   }
 	if(RESET != ADC_GetITStatus(ADC1, ADC_IT_EOC)) {
 		if(busPending){    //the CC4 sample inside an active vector: the bus current, then back to the control sample
-#ifdef NO_FOC
-			ADC1->ADCHS = adcScanMask;
-#else
 			ADC1->ADCHS &= ~adcRest;
-#endif
 			adcTrigger(ADC_CR_T1_TRIG);
 			busPending = 0;
 			busI[busWhich] = shuntCurrent(analogRead(ITOTALPIN));
@@ -162,17 +294,10 @@ void ADC1_COMP_IRQHandler(void){
 			poweron++;
 		}else if(poweron==127){//divide by 128
 			itotaloffset = itotaloffset>>7;
-#ifdef NO_FOC
-			adcScanMask = ADC1->ADCHS;
-#endif
 			for(uint8_t i=0;i<ADCCOUNT;i++){
 				if(adcs[i].io==ITOTALPIN){
-#ifdef NO_FOC
-					itotalMask = 1u<<adcs[i].channel;
-#else
 					busLead = 23;    //the middle of the 7.5 cycle sample, 120 per channel converted before the shunt
 					for(uint32_t m=ADC1->ADCHS&((1u<<adcs[i].channel)-1);m;m&=m-1) busLead += 120;
-#endif
 					if(AWDG){    //hardware current limit, only if the current sense pin has an adc channel
 						ADC_AnalogWatchdogCmd(ADC1, ENABLE);
 						ADC_AnalogWatchdogThresholdsConfig(ADC1, (uint16_t)(AWDG+itotaloffset), 0);
@@ -186,91 +311,6 @@ void ADC1_COMP_IRQHandler(void){
 			gatesoff = 1;    //the gates stay off until speedupdate() (from the next pass) decides
 			poweron++;
 		}else{
-#ifdef NO_FOC
-			static uint8_t obsCnt;
-			uint8_t obsDiv = CTRL_ARR<=2600 ? 4 : (CTRL_ARR<=3800 ? 3 : (CTRL_ARR<=5200 ? 2 : 1));    //~4 kHz telemetry/avg
-			uint8_t slow = 0;
-			if(++obsCnt>=obsDiv){ obsCnt = 0; slow = 1; }
-			uint8_t sine = COMMUTATION(DRIVEMODE)==COMMUT_SINE;
-			if(slow){
-				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
-				if(!f) f = vr;
-				else if(vr>f-f/16&&vr<f+f/16) f += (vr-f)/8;
-				vrefint = (uint16_t)f;
-				if(vrefint){
-					uint32_t vg = VBAT_GAIN, vd = VBAT_DIVIDER, a = analogRead(VBATPIN);
-					if(vd>4368) vd = 4368;
-					int32_t vb = (int32_t)(vg&&vg!=0xFFFF ? vg*a/25u*3u/vrefint : vd*a*120u/vrefint);
-					static uint8_t vbHeld;
-					if(vbat>0&&(vb>vbat+vbat/12||vb<vbat-vbat/12)&&vbHeld<3) vbHeld++;
-					else{ vbat = vb; vbHeld = 0; }
-				}
-			}
-			uint8_t busv = sine&&itotalMask&&(TIM1->BDTR&TIM_BDTR_MOEN);
-			if(!sine&&vrefint){
-				itotal = blockbrake ? 0 : shuntCurrent(analogRead(ITOTALPIN));
-			}else if(busv){
-				sort3(cc);
-				itotal = ((cc[1]-cc[0])*busI[0]+(cc[2]-cc[1])*busI[1])/(int32_t)PWM_PERIOD;
-			}else{
-				busI[0] = busI[1] = 0;
-				if(sine) itotal = 0;
-			}
-			if(slow){
-				avgvbat();
-				avgItotal();
-			}
-			overcurrent = SOFT_ILIMIT&&fitotal>(int32_t)SOFT_ILIMIT*100;
-			if(TIM1->SR&TIM_SR_BI){    //a break event since the last period (adc watchdog or break input)
-				TIM1->SR = ~TIM_SR_BI;
-				hwOcHold = HWOC_HOLD;
-				if((hwOcScore += HWOC_HIT)>=10*HWOC_HIT){ hwOcFault = 1; hwOcScore = 0; }
-			}else if(hwOcHold) hwOcHold--;
-			if(hwOcScore) hwOcScore--;
-			//the only place the gates are switched while running
-			gatesOutput(!(gatesoff||coastreq||overcurrent||hwOcHold));
-			HALL1.CMDDIR = -dir;
-			HALLModuleCalc(&HALL1);    //also with the gates off: speed and odometry keep tracking a coasting wheel
-			uint8_t rs = RegenShort(realspeed&&BAT_SET(BAT_FULL)&&vbat*10>(int32_t)BAT_FULL+500);
-			if(sine&&!rs){
-				int32_t q = -pwm, adv = 0;
-				int32_t fw = cfgOrDefault(FW_ADVANCE, 0);
-				if(fw>90) fw = 90;
-				if(q>32000){ adv = fw ? (q-32000)*fw*182/8000 : 0; q = 32000; if(adv>fw*182) adv = fw*182; }
-				else if(q<-32000){ adv = fw ? (q+32000)*fw*182/8000 : 0; q = -32000; if(adv<-fw*182) adv = -fw*182; }
-				ipark1.Ds = 0;
-				ipark1.Qs = q*derate>>10;    //temperature derating (TEMP_DERATE)
-				ipark1.Theta = (int16_t)(HALL1.Angle+adv);    //182 = 65536/360
-				IPARK_MACRO1(&ipark1);
-				pwm_gen.Mode = SEVENMODE;
-				pwm_gen.Alpha = ipark1.Alpha;
-				pwm_gen.Beta  = ipark1.Beta;
-				PWM_GEN_calc(&pwm_gen);
-				Update_PWM(&pwm_gen);
-			}
-			//Single-channel CC4 DC-shunt sample (1.67 us total, 0.32 us sample center): fits cleanly inside
-			//a 12 kHz (83.3 us) PWM period without colliding with the next TRGO at CNT = 0.
-			if(busv&&slow){
-				busWhich ^= 1;
-				int32_t a = cc[busWhich], b = cc[busWhich+1];
-				if(b-a<BUS_MINW){
-					busI[busWhich] = 0;
-				}else{
-					int32_t mid = (a+b)/2;
-					if(mid>=700&&mid<(int32_t)PWM_PERIOD-100){
-						int32_t now = (int32_t)TIM1->CNT;
-						uint8_t down = (TIM1->CR1&TIM_CR1_DIR)!=0;
-						if(down ? (mid<now-150) : (mid<=now-150||mid>=now+150)){
-							ADC1->ADCHS = itotalMask;
-							TIM1->CCR4 = (uint16_t)mid;
-							busT = millis;
-							busPending = 1;
-							adcTrigger(ADC_CR_TIM1_CC4);
-						}
-					}
-				}
-			}
-#else
 			{
 				int32_t vr = (int32_t)(ADC1->ADDR15&0xFFF), f = vrefint;
 				if(!f) f = vr;
@@ -345,15 +385,8 @@ void ADC1_COMP_IRQHandler(void){
 				busPending = 1;
 				adcTrigger(ADC_CR_TIM1_CC4);
 			}
-#endif
 		}
 		ADC_ClearITPendingBit(ADC1, ADC_IT_EOC);
-	}
-#ifdef NO_FOC
-	{
-		uint32_t isrT1 = SysTick->VAL;
-		uint32_t dt = isrT0>=isrT1 ? (isrT0-isrT1) : (isrT0+(SysTick->LOAD+1u)-isrT1);
-		if(dt>diagIsrPeakTicks) diagIsrPeakTicks = dt;
 	}
 #endif
 }

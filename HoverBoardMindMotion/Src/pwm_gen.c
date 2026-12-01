@@ -37,7 +37,7 @@ static int32_t dutyOf(int32_t t, int32_t n){    //Q15 time -> compare value, 0 .
 	t = t*n>>15;
 	return t>=n ? n-1 : (t<0 ? 0 : t);
 }
-void PWM_GEN_calc(PWM_GEN_T *u1){
+__attribute__((optimize("O2"))) void PWM_GEN_calc(PWM_GEN_T *u1){
 	//per sector: the two vector times as +-(1 + index) of X, Y, Z; which time goes to A, B, C (2 bits each)
 	static const int8_t t1[6] = { 3, 2, -3, -1, 1, -2 }, t2[6] = { 2, -1, 1, 3, -2, -3 };
 	static const uint8_t ord[6] = { 1|0<<2|2<<4, 0|2<<2|1<<4, 0|1<<2|2<<4, 2|1<<2|0<<4, 2|0<<2|1<<4, 1|2<<2|0<<4 };

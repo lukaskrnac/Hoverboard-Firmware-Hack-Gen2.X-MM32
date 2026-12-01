@@ -146,6 +146,7 @@ void commutate(void){//U,V,W(A,B,C)
 
 void speedupdate(void){
 	if(poweron>127){
+		HallSlowUpdate();
 		RemoteUpdate();
 		//speed=200;
 		if(BAT_SET(BAT_EMPTY)&&vbat*10<BAT_EMPTY){
@@ -214,7 +215,7 @@ void speedupdate(void){
 				deg10 += ld;
 			}
 			if(deg10>450) deg10 = 450; else if(deg10<-300) deg10 = -300;
-			sineAdvAng = (int16_t)(deg10*182/10);    //65536/360 = 182.04 per deg
+			HallSetAdvance((int16_t)(deg10*182/10), cfgDef(HALL_DELAY, 0));    //65536/360 = 182.04 per deg
 			static uint32_t diagT;
 			if(millis-diagT>=1000){ diagT = millis; DiagTick1s(); }
 		}

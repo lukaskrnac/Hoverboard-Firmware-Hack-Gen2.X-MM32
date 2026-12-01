@@ -36,6 +36,9 @@ extern uint16_t hallScore;    //hall fault score (hallhandle.c); HALL_TRIP and a
 extern void HALLModuleInit(HALLType *u);
 extern void HALLModuleCalc(HALLType *u);
 extern void HallEdgeIRQ(void);    //TIM2/TIM3 CC1 Hall-edge interrupt handler
+extern void HallSlowUpdate(void);    //2 ms main loop: updates realspeed and fastspeed outside ADC ISR
+extern void HallSetAdvance(int16_t advAng, int32_t delayUs);    //2 ms main loop: updates advance + delay factor
+extern uint8_t HallEdgePending(void);    //1: HallEdgeIRQ latched a new edge not yet processed by HALLModuleCalc
 extern volatile int16_t sineAdvAng;    //static + auto-load sine advance, 65536 = 360 deg el (speedupdate)
 #ifdef NO_FOC
 extern volatile uint32_t diagHallGlitch;    //HallEdgeIRQ anomalous capture count (0/7, raw==prev, jump, <40 us)
